@@ -152,7 +152,9 @@
           <span><i style="--k: var(--s3)"></i>policy (preview)</span>
         </span>
       </div>
-      <canvas id="arm-view" class="skel" aria-label="Arm skeleton from the joint angles, with the commanded end-effector position"></canvas>
+      <div class="skel-stack">   <!-- mesh3d.js puts a WebGL canvas (robot meshes) under the 2D overlay canvas -->
+        <canvas id="arm-view" class="skel" aria-label="Arm from the joint angles (robot meshes when available), with the commanded end-effector position"></canvas>
+      </div>
       <dl class="readout">
         <div><dt>Cmd − measured</dt><dd id="arm-err" class="num">–</dd></div>
         <div><dt>Lag</dt><dd id="arm-lag" class="num" title="How long ago the arm's command was where the arm is now (searches the last 3 s of commands)">–</dd></div>
@@ -165,20 +167,20 @@
     <section class="card" id="hand-card" aria-labelledby="hand-h">
       <div class="card-head">
         <h2 id="hand-h">Hand</h2>
-        <span class="legend">
-          <span><i style="--k: var(--s1)"></i>achieved</span>
-          <span><i style="--k: var(--s2)"></i>commanded</span>
-          <span><i style="--k: var(--s3)"></i>policy (preview)</span>
-        </span>
       </div>
-      <canvas id="hand-view" class="skel" aria-label="Hand skeleton: achieved and commanded joint angles"></canvas>
+      <p class="legend hand-legend">
+        <span><i style="--k: var(--s1)"></i>achieved</span>
+        <span><i style="--k: var(--ink-2)"></i>your hand (ORCA-sized)</span>
+        <span><i class="ring" style="--k: var(--s2)"></i>fingertip targets</span>
+      </p>
+      <canvas id="hand-view" class="skel" aria-label="Your tracked hand in the ORCA palm frame, the fingertip targets and the achieved hand"></canvas>
       <dl class="readout">
-        <div><dt>Fingertip error</dt><dd id="hand-err" class="num">–</dd></div>
-        <div><dt>Largest joint error</dt><dd id="hand-jerr" class="num">–</dd></div>
-        <div><dt>Last command</dt><dd id="hand-cmd-age" class="num">–</dd></div>
+        <div><dt>Achieved − target</dt><dd id="hand-err" class="num">–</dd></div>
+        <div><dt>Thumb IP: you / ORCA</dt><dd id="hand-jerr" class="num">–</dd></div>
+        <div><dt>Last tracked</dt><dd id="hand-track-age" class="num">–</dd></div>
       </dl>
       <div class="chart small" id="hand-err-chart"></div>
-      <p class="hint">Palm frame, fingers up. Drag to rotate, double-click to reset.</p>
+      <p class="hint" id="hand-hint">Palm frame, fingers up. Drag to rotate, double-click to reset.</p>
     </section>
 
     <!-- policy metrics -->

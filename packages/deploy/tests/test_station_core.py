@@ -68,3 +68,25 @@ def test_command_topics_go_idle_not_stale():
     board.tick("/cmd", 0.0)
     snap = board.snapshot(now=5.0)
     assert snap["/cmd"]["status"] == "idle" and snap["/x"]["status"] == "missing"
+
+
+def test_dashboard_draws_the_orca_palm_at_the_live_wrist_angle():
+    """What web/app.js computes (T_flange_tower @ wrist origin @ rotation(axis, hand.q[wrist])) must equal the
+    teleop reference arm_retarget.flange_to_palm(mount, wrist) for any wrist angle."""
+    import numpy as np
+    from deploy.station.robot_view import dashboard_kinematics
+    from imitate_common import hand
+    from imitate_common.arm_retarget import flange_to_palm
+    from imitate_common.urdf import axis_angle_matrix
+
+    mount = [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
+    k = dashboard_kinematics({"arm": {"T_flange_mount": mount}})["arm"]
+    T_ft = np.array(k["T_flange_tower"])
+    (wj,) = k["wrist"]
+    assert wj["child"] == "palm" and wj["type"] == "revolute" and wj["q"] == hand.JOINT_NAMES.index("wrist") == 0
+    for deg in (-65, -20, 0, 17, 35):
+        R = np.eye(4)
+        R[:3, :3] = axis_angle_matrix(np.array(wj["axis"]), np.deg2rad(deg))
+        drawn = T_ft @ np.array(wj["origin"]) @ R
+        assert np.allclose(drawn, flange_to_palm(mount, np.deg2rad(deg)), atol=1e-8), deg
+    assert dashboard_kinematics({"arm": {"T_flange_mount": None}})["arm"]["wrist"] is None

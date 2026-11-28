@@ -38,16 +38,15 @@ from pydantic import BaseModel
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 
 from deploy import config as cfg
-from deploy.components import LIVE_AGE_S, components, domain_refusal, is_live, monitored, station_selection
+from deploy.components import (LIVE_AGE_S, TELEOP_PLUGIN, components, domain_refusal, is_live, monitored,
+                               station_selection)
 from deploy.station.bridge import EventLog, StationBridge
 from deploy.station.buffers import SeriesStore
 from deploy.station.camera import DEPTH_RANGE_MM, CameraEncoder
 from deploy.station.monitor import HealthBoard
+from deploy.station.robot_view import dashboard_kinematics
 from deploy.station.supervisor import Spec, Supervisor
 from imitate_common import contract, hand
-from imitate_common.arm_kinematics import Panda
-from imitate_common.orca_kinematics import FINGERS, OrcaHand
-from imitate_common.urdf import chain_json
 
 CONF = cfg.load()
 SC = CONF["station"]
@@ -55,36 +54,19 @@ WEB_DIR = cfg.DEPLOY_ROOT.parent / "dashboard" / "web"   # static page, no build
 ROBOT_ASSETS = cfg.DEPLOY_ROOT / "assets" / "robot"
 CHANNELS = {"color": 0, "depth": 1, "oak_color": 2, "oak_depth": 3}   # byte 0 of a binary WS message
 SNAPSHOT_POINTS, TICK_POINTS = 1500, 60
-PROFILE, HAND, CAMERA, OAK = station_selection(os.environ)   # processes the dashboard can start
+PROFILE, HAND, CAMERA, OAK, ARIA = station_selection(os.environ)   # processes the dashboard can start
 DOMAIN = os.environ.get("ROS_DOMAIN_ID", "0")
-COMPONENTS = {c.name: c for c in components(PROFILE, hand=HAND, camera=CAMERA, oak=OAK)}
+COMPONENTS = {c.name: c for c in components(PROFILE, hand=HAND, camera=CAMERA, oak=OAK, aria=ARIA)}
+TELEOP = "aria" in COMPONENTS   # policy_node runs AriaTeleopPolicy (hand only) at aria.teleop_hz
 MONITORED = {c.name: c for c in monitored(PROFILE)}       # shown, never started (the NUC's arm controller)
 LOG_SNAPSHOT_LINES, LOG_TICK_LINES = 300, 200
-# health lights: drop the OAK's topics when it is switched off (IMITATE_STATION_OAK=off), not "missing" forever
+# health lights: drop the topics of components switched off (OAK off, no teleop), not "missing" forever
 EXPECTED_HZ = {t: hz for t, hz in SC["expected_hz"].items()
-               if "oak" in COMPONENTS or t not in (contract.OAK_COLOR, contract.OAK_DEPTH)}
+               if ("oak" in COMPONENTS or t not in (contract.OAK_COLOR, contract.OAK_DEPTH))
+               and (TELEOP or t != contract.ARIA_HAND_RIGHT)}
 
 
-def kinematics():
-    """Joint chains for the dashboard's skeleton views (FK runs in the browser, web/skeleton.js)."""
-    orca = OrcaHand()
-    fingers = {}
-    for f in FINGERS:
-        joints = chain_json(orca.chain[f])
-        for j in joints:
-            j["q"] = orca.joint_index.get(j["name"], -1) if j["type"] == "revolute" else -1
-        fingers[f] = joints
-    arm = chain_json(Panda().chain)   # revolute joints are contract.ARM_JOINT_NAMES, in order (checked by Panda)
-    k = 0
-    for j in arm:
-        j["q"] = k if j["type"] == "revolute" else -1
-        k += j["type"] == "revolute"
-    return {"arm": {"chain": arm, "joint_names": list(contract.ARM_JOINT_NAMES), "frame": contract.ARM_FRAME,
-                    "topic": contract.ARM_JOINT_STATE},
-            "hand": {"fingers": fingers, "frame": "palm"}}
-
-
-KINEMATICS = kinematics()
+KINEMATICS = dashboard_kinematics(CONF)   # robot drawing on the dashboard (deploy/station/robot_view.py)
 
 
 class State:
@@ -196,6 +178,16 @@ async def lifespan(app):
 app = FastAPI(title="imitate_aria station", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def revalidate_static(request, call_next):
+    """Browsers must re-check the page files on every load (cheap: unchanged ones answer 304 via their ETag).
+    Without it they kept an old app.js after an update: new buttons in index.html with no code behind them."""
+    response = await call_next(request)
+    if not request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/api/config")
 def get_config():
     return {
@@ -206,8 +198,11 @@ def get_config():
         "expected_hz": EXPECTED_HZ,
         "history_s": SC["history_s"],
         "stream_hz": SC["stream_hz"],
-        "policy": {"plugin": CONF["policy"]["plugin"], "hz": CONF["policy"]["hz"], "checkpoint": CONF["policy"].get("checkpoint"),
-                   "uses_arm": CONF["policy"].get("uses_arm", True)},
+        "policy": ({"plugin": TELEOP_PLUGIN, "hz": CONF["aria"]["teleop_hz"], "checkpoint": None,
+                    "uses_arm": str(CONF["aria"].get("arm", "off")).lower() != "off"}
+                   if TELEOP else
+                   {"plugin": CONF["policy"]["plugin"], "hz": CONF["policy"]["hz"],
+                    "checkpoint": CONF["policy"].get("checkpoint"), "uses_arm": CONF["policy"].get("uses_arm", True)}),
         "arm": {"workspace": CONF["arm"]["workspace"], "home": CONF["arm"].get("home")},
         "manual": CONF.get("manual", {}),
         "hand_neutral": hand.NEUTRAL_RAD.tolist(),

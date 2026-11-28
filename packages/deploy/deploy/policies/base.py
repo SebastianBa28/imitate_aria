@@ -13,6 +13,10 @@ class Observation:
     color: np.ndarray | None = None   # (H, W, 3) uint8 RGB, only if Policy.needs_images
     depth: np.ndarray | None = None   # (H, W) uint16 mm, aligned to color
     camera_k: np.ndarray | None = None  # (3, 3) colour intrinsics
+    aria_hand: np.ndarray | None = None  # (21, 3) m, right-hand Aria landmarks in the glasses' frame, only if
+                                         # Policy.needs_aria; None = never received or hand not tracked
+    aria_age: float | None = None        # s since that landmark message arrived (None = never)
+    aria_frame: str | None = None        # contract.ARIA_ODOM_FRAME (head motion removed) or ARIA_FRAME
 
 
 @dataclass
@@ -25,6 +29,7 @@ class Action:
 
 class Policy:
     needs_images = False
+    needs_aria = False   # True: obs.aria_hand / aria_age from the Aria glasses (contract.ARIA_HAND_RIGHT)
 
     def __init__(self, checkpoint, conf):
         """checkpoint: policy.checkpoint from station.yaml (may be None). conf: the whole station config."""

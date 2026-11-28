@@ -9,13 +9,20 @@ hand:
 
 arm:
   # every policy arm target is clipped to this box (m, in ARM_FRAME) and stepped from the last target
-  workspace: {x: [0.25, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}
+  workspace: {x: [0.25, 0.75], y: [-0.40, 0.40], z: [0.25, 0.75]}   # ARM TELEOP TESTS: original x/y, z up to 0.75, floor 0.25
+                                    # (user's choice; the ORCA hangs ~34 cm below the flange, so fingertips reach ~9 cm below base level);
+                                    # the full box was x [0.25, 0.75], y [-0.40, 0.40], z [0.05, 0.60]
   max_step_m: 0.01                  # per policy tick
   max_step_deg: 3.0                 # per policy tick
-  home: null                        # [x, y, z, qx, qy, qz, qw]: set to a pose checked at this station
-                                    # (rwr_system's right-arm start: [0.45, 0.0, 0.2, 1, 0, 0, 0], gripper down)
+  home: [0.45, 0.0, 0.50, 1.0, 0.0, 0.0, 0.0]   # [x, y, z, qx, qy, qz, qw]: gripper down, rwr's right-arm start
+                                    # raised to 50 cm: at 30 cm the mounted ORCA came too close to the table (2026-11-28)
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   max_lead_m: 0.02                  # live: a command is never further than this from the measured pose
+  # ORCA mount face (forearm's flat bottom face) in the flange frame [x, y, z, roll, pitch, yaw] (m, deg); needed
+  # for orientation teleop (aria.arm: pose). Adapter plate (assets/cad/FrankaConnector.step): 8 mm thick, both hole
+  # patterns centred; the ORCA forearm's flat bottom face sits on it. 45 deg: confirmed at the robot 2026-11-28
+  # (gripper-down home: palm facing the base 45 deg to the robot's right, thumb towards the base on the robot's left).
+  T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
 
 camera:
   width: 848
@@ -27,6 +34,36 @@ oak:                                # second camera (Luxonis OAK, deploy/nodes/o
   height: 540                       # depth (640x400 stereo) is aligned to it at this size
   fps: 30
   ir_projector_ma: 0                # IR dot projector (OAK Pro only), 0 = off; ~800 helps on plain surfaces
+
+aria:                               # teleop from the Aria glasses' hand tracking (aria_node, AriaTeleopPolicy)
+  udp_port: 5815                    # localhost port the glasses streamer (packages/data/aria_stream.py) sends to
+  mock_hz: 30                       # mock source: rate of the synthetic hand (the real glasses: profile9 = 30 Hz)
+  hold_s: 0.3                       # teleop holds the hand still when tracking is older than this
+  smoothing: 0.3                    # EMA on the fingertip targets (0 = none; higher = smoother, more lag)
+  teleop_hz: 30                     # policy rate while teleoperating (replaces policy.hz)
+  # fingertip IK while streaming: cost of moving a joint away from last tick's angle (m^2 per rad^2). Abduction
+  # is weakly constrained when a finger curls: without its higher weight a slightly unreachable target threw
+  # it limit to limit (60 deg per tick, mock hand); with these, steady motion stays < 4 deg per tick
+  ik_posture_flex: 1.0e-6
+  ik_posture_abd: 1.0e-4
+  ik_restart_tol: 0.01              # re-solve a finger from fixed seeds only beyond this error (m)
+  # thumb IP: copy the operator's IP angle onto thumb_dip (the IK then places the tip with the other thumb joints).
+  # Fingertip IK alone reached an IP-only bend with the thumb's base joints, so the ORCA's IP never bent.
+  thumb_ip_direct: true
+  thumb_ip_gain: 1.0                # ORCA thumb_dip angle per operator IP angle
+  # arm teleop (imitate_common/arm_retarget.py): relative, clutched at Start (the operator's palm pose and the
+  # flange pose are stored then; the arm moves by the operator's motion since). off | position (flange keeps its
+  # Start orientation) | pose (orientation too: needs arm.T_flange_mount). Robot +x = where the operator's fingers
+  # point (horizontally) at Start, plus arm_heading_deg. Every target still goes through arm.workspace, the step
+  # limits and max_lead_m. Needs the glasses' head pose (VIO): landmarks in the odometry frame.
+  arm: "pose"
+  # wrist: orca = the operator's wrist bend (about the ORCA wrist axis, measured in their palm frame) drives the ORCA
+  # wrist joint (ROM -65..35 deg), the arm takes the rest of the rotation and anything beyond that range; arm = the
+  # ORCA wrist stays put and the arm does all of it. Check in Preview that the real ORCA wrist bends the way the
+  # dashboard shows (the model's wrist zero/sign vs orca_core is unverified).
+  wrist: "orca"
+  arm_scale: 0.5                    # robot translation per operator translation (start small)
+  arm_heading_deg: 0.0
 
 policy:
   hz: 10
@@ -65,3 +102,4 @@ station:
     /oak/color/image_raw: 30
     /oak/depth/image_raw: 30
     /policy/metrics: 10
+    /aria/hand/right/landmarks: 30     # only while teleoperating (aria component on)

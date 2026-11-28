@@ -6,14 +6,16 @@ import time
 from collections import deque
 
 import numpy as np
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseArray, PoseStamped
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
+from deploy import config as cfg
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, pose_from_msg
 from imitate_common import contract, hand
+from imitate_common.retarget import Retargeter
 
 POLICY_COMMANDS = ("start", "stop", "reset", "home", "manual", "live", "preview")
 
@@ -46,6 +48,12 @@ class StationBridge(Node):
             store.define(key, 3, ["x", "y", "z"], "m")
         for key in ("arm.quat", "arm.cmd_quat"):
             store.define(key, 4, ["qx", "qy", "qz", "qw"], "")
+        # teleop view (Hand card "Tracked"): the operator's hand in the ORCA palm frame at the whole-hand scale,
+        # and the 5 fingertip targets the retargeting gives the IK. Same mapping and smoothing as AriaTeleopPolicy,
+        # recomputed here so it shows while the policy is idle too.
+        store.define("aria.palm", 63, [f"{i}{c}" for i in range(21) for c in "xyz"], "m")
+        store.define("aria.targets", 15, [f"{f}{c}" for f in ("thumb", "index", "middle", "ring", "pinky") for c in "xyz"], "m")
+        self.retarget = Retargeter(smoothing=cfg.load().get("aria", {}).get("smoothing", 0.0))
 
         for topic in (contract.HAND_COMMAND, contract.ARM_POSE_CMD, contract.POLICY_ACTION_HAND,
                       contract.POLICY_ACTION_ARM, contract.POLICY_STATE):
@@ -66,6 +74,8 @@ class StationBridge(Node):
         self.create_subscription(PoseStamped, contract.ARM_POSE_CMD, self.on_arm_cmd, 10)
         self.create_subscription(PoseStamped, contract.POLICY_ACTION_ARM, self.on_policy_arm, 10)
         self.create_subscription(String, contract.POLICY_METRICS, self.on_metrics, 10)
+        # glasses hand tracking (teleop): health lights, Processes card, and the Hand card's "Tracked" view
+        self.create_subscription(PoseArray, contract.ARIA_HAND_RIGHT, self.on_aria, SENSOR_QOS)
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
         self.create_subscription(Image, contract.CAMERA_COLOR, self.image_to("color", contract.CAMERA_COLOR), SENSOR_QOS)
         self.create_subscription(Image, contract.CAMERA_DEPTH, self.image_to("depth", contract.CAMERA_DEPTH), SENSOR_QOS)
@@ -99,6 +109,19 @@ class StationBridge(Node):
         pos, quat = pose_from_msg(msg)
         self.store.add("arm.pos", t, pos)
         self.store.add("arm.quat", t, quat)
+
+    def on_aria(self, msg):
+        t = time.time()
+        self.health.tick(contract.ARIA_HAND_RIGHT, t)
+        if len(msg.poses) != 21:
+            return   # hand not tracked: the page shows the last pose as stale
+        lm = np.array([(p.position.x, p.position.y, p.position.z) for p in msg.poses])
+        try:
+            targets = self.retarget(lm)
+        except ValueError:
+            return
+        self.store.add("aria.palm", t, self.retarget.mapped_landmarks().ravel())
+        self.store.add("aria.targets", t, targets.ravel())
 
     def on_arm_joints(self, msg):
         t = time.time()

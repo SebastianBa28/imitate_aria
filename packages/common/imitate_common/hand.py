@@ -25,8 +25,12 @@ ROM_DEG = {
     "pinky_abd": (-30, 30), "pinky_mcp": (-25, 100), "pinky_pip": (-15, 107),
 }
 
+# The wrist held naturally straight (palm in line with the forearm) reads +3.4 deg on this hand (measured at the robot
+# 2026-11-29, orca_core angle); orca_core's 0 is therefore ~straight, like the URDF's 0.
+WRIST_STRAIGHT_DEG = 3.4
+
 NEUTRAL_DEG = {
-    "wrist": -20,
+    "wrist": 0,     # straight wrist (was -20, orca_core's default: bent back); = config/orca/right/config.yaml
     "thumb_cmc": 0, "thumb_abd": 50, "thumb_mcp": 33, "thumb_dip": 18,
     "index_abd": -14, "index_mcp": 2, "index_pip": 6,
     "middle_abd": -4, "middle_mcp": 2, "middle_pip": 4,

@@ -9,14 +9,17 @@ Safety, applied to every action in both modes (so preview shows what live would 
 hand targets clamped to the ROMs and stepped by at most hand.max_step_deg per tick from the last
 target; arm targets clipped to arm.workspace and stepped by arm.max_step_m / max_step_deg per tick.
 Stale observations (older than *.stale_s) or a policy exception stop the run with status "fault".
+Start (with the arm) refuses when the arm is outside arm.workspace (its targets would be clipped into the box).
 Live only: an arm command is never more than arm.max_lead_m ahead of the measured pose (a stalled or
 lagging arm cannot wind up commands, as in rwr_system's arm init), and start/home/manual refuse when no
 arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other than ARM_FRAME.
 
 Publishes POLICY_STATE (latched JSON) and POLICY_METRICS (JSON per tick):
-latency_ms, loop_hz, obs_age_ms.{hand,arm,color}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
+latency_ms, loop_hz, obs_age_ms.{hand,arm,color,aria}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
 
     python -m deploy.nodes.policy_node
+    python -m deploy.nodes.policy_node --ros-args -p teleop:=true   # components.TELEOP_PLUGIN at aria.teleop_hz,
+                                                                    # hand only (uses_arm off)
 """
 import importlib
 import json
@@ -24,12 +27,13 @@ import time
 
 import numpy as np
 import rclpy
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseArray, PoseStamped
 from rclpy.node import Node
 from sensor_msgs.msg import CameraInfo, Image, JointState
 from std_msgs.msg import String
 
 from deploy import config as cfg
+from deploy.components import TELEOP_PLUGIN
 from deploy.manual import ManualTargets
 from deploy.policies.base import Observation
 from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, pose_from_msg,
@@ -47,6 +51,11 @@ class PolicyNode(Node):
     def __init__(self):
         super().__init__("policy_node")
         self.conf = cfg.load()
+        if self.declare_parameter("teleop", False).value:
+            # teleop from the Aria glasses: same safety path as any policy, hand only for now
+            arm_teleop = str(self.conf["aria"].get("arm", "off")).lower() != "off"
+            self.conf["policy"] = {**self.conf["policy"], "plugin": TELEOP_PLUGIN, "checkpoint": None,
+                                   "hz": self.conf["aria"]["teleop_hz"], "uses_arm": arm_teleop}
         pc, ac = self.conf["policy"], self.conf["arm"]
         self.policy = load_policy(self.conf)
         self.uses_arm = bool(pc.get("uses_arm", True))
@@ -69,7 +78,8 @@ class PolicyNode(Node):
 
         self.status, self.mode, self.message, self.steps = "idle", "preview", "", 0
         self.hand_q = self.arm = self.color = self.depth = self.K = None
-        self.t_hand = self.t_arm = self.t_color = None
+        self.t_hand = self.t_arm = self.t_color = self.t_aria = None
+        self.aria_hand = self.aria_frame = None
         self.last_hand = self.last_arm = None
         self.last_tick = None
 
@@ -79,6 +89,8 @@ class PolicyNode(Node):
             self.create_subscription(Image, contract.CAMERA_COLOR, self.on_color, SENSOR_QOS)
             self.create_subscription(Image, contract.CAMERA_DEPTH, self.on_depth, SENSOR_QOS)
             self.create_subscription(CameraInfo, contract.CAMERA_INFO, self.on_info, LATCHED_QOS)
+        if getattr(self.policy, "needs_aria", False):
+            self.create_subscription(PoseArray, contract.ARIA_HAND_RIGHT, self.on_aria, SENSOR_QOS)
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
         self.create_subscription(String, contract.POLICY_MANUAL, self.on_manual, 10)
         self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
@@ -105,6 +117,12 @@ class PolicyNode(Node):
 
     def on_color(self, msg):
         self.color, self.t_color = image_to_numpy(msg), self.now()
+
+    def on_aria(self, msg):
+        p = [(q.position.x, q.position.y, q.position.z) for q in msg.poses]
+        self.aria_hand = np.array(p) if len(p) == 21 else None   # empty = hand not tracked
+        self.aria_frame = msg.header.frame_id
+        self.t_aria = self.now()
 
     def on_depth(self, msg):
         self.depth = image_to_numpy(msg)
@@ -142,7 +160,9 @@ class PolicyNode(Node):
         return Observation(t=self.now(), hand_q=self.hand_q.copy(),
                            arm_pos=self.arm[0].copy() if self.uses_arm else None,
                            arm_quat=self.arm[1].copy() if self.uses_arm else None,
-                           color=self.color, depth=self.depth, camera_k=self.K)
+                           color=self.color, depth=self.depth, camera_k=self.K,
+                           aria_hand=None if self.aria_hand is None else self.aria_hand.copy(),
+                           aria_age=self.age(self.t_aria), aria_frame=self.aria_frame)
 
     # --- commands -------------------------------------------------------------------------
     def on_command(self, msg):
@@ -182,6 +202,14 @@ class PolicyNode(Node):
             if cmd == "manual":
                 self.status = "manual"
                 return True, ""
+            if cmd == "start" and self.uses_arm:
+                # targets are clipped to the workspace: starting outside it would pull the arm to the box, whatever
+                # the policy says (Home is allowed: getting back into the workspace is what it is for)
+                lo, hi = self.arm[0] < self.ws_lo - 1e-3, self.arm[0] > self.ws_hi + 1e-3
+                if lo.any() or hi.any():
+                    out = ", ".join(f"{'xyz'[i]} {self.arm[0][i]:.3f} {'<' if lo[i] else '>'} "
+                                    f"{(self.ws_lo if lo[i] else self.ws_hi)[i]:.3f}" for i in range(3) if lo[i] or hi[i])
+                    return False, f"arm is outside arm.workspace ({out}): Home or move it inside first"
             if cmd == "start":
                 try:
                     self.policy.reset(self.observation())
@@ -288,7 +316,8 @@ class PolicyNode(Node):
                 self.status, self.message = "idle", "home: reached" if self.mode == "live" else "home: preview only"
                 self.publish_state()
 
-        ages = {"hand": self.age(self.t_hand), "arm": self.age(self.t_arm), "color": self.age(self.t_color)}
+        ages = {"hand": self.age(self.t_hand), "arm": self.age(self.t_arm), "color": self.age(self.t_color),
+                "aria": self.age(self.t_aria)}
         metrics = {"t": self.now(), "status": self.status, "latency_ms": latency_ms, "loop_hz": loop_hz,
                    "obs_age_ms": {k: None if v is None else v * 1e3 for k, v in ages.items()},
                    "hand_clip_deg": hand_clip, "arm_clip_mm": arm_clip, **info}

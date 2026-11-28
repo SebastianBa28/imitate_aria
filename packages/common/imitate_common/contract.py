@@ -29,6 +29,15 @@ OAK_COLOR = "/oak/color/image_raw"
 OAK_DEPTH = "/oak/depth/image_raw"                 # 16UC1, mm, aligned to the OAK colour
 OAK_INFO = "/oak/color/camera_info"
 
+# Aria glasses hand tracking (deploy/nodes/aria_node.py): geometry_msgs/PoseArray of the 21 Aria landmarks of the
+# right hand (positions only, imitate_common.retarget layout); an empty array = hand not tracked. header.frame_id:
+# ARIA_ODOM_FRAME (the glasses' VIO odometry frame: gravity-aligned, Z up, fixed for a session; head motion
+# removed, so teleop may drive the arm from it) or ARIA_FRAME (the glasses' device frame, moves with the head:
+# fingers only) when no head pose came with the landmarks
+ARIA_HAND_RIGHT = "/aria/hand/right/landmarks"
+ARIA_FRAME = "aria_device"
+ARIA_ODOM_FRAME = "aria_odometry"
+
 # policy
 POLICY_ACTION_HAND = "/policy/action_hand"         # JointState, published in preview and live
 POLICY_ACTION_ARM = "/policy/action_arm"           # PoseStamped, published in preview and live

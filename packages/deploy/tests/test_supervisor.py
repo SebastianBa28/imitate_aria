@@ -8,6 +8,7 @@ import pytest
 
 from deploy.components import (CAMERA_ENV, HAND_ENV, OAK_ENV, PROFILE_ENV, ROBOT_DOMAIN_ID, components, domain_refusal,
                                is_live, monitored, station_selection)
+from deploy.components import ARIA_ENV, TELEOP_PLUGIN  # noqa: E402
 from deploy.station.supervisor import Spec, Supervisor
 
 
@@ -260,10 +261,23 @@ def test_real_profile_monitors_the_arm_without_starting_it():
 
 
 def test_station_selection_from_env():
-    assert station_selection({}) == ("mock", None, None, None)
-    assert station_selection({PROFILE_ENV: " Real ", HAND_ENV: "mock", CAMERA_ENV: ""}) == ("real", "mock", None, None)
-    assert station_selection({PROFILE_ENV: "real", OAK_ENV: "off"}) == ("real", None, None, "off")
+    assert station_selection({}) == ("mock", None, None, None, None)
+    assert station_selection({PROFILE_ENV: " Real ", HAND_ENV: "mock", CAMERA_ENV: ""}) == ("real", "mock", None, None, None)
+    assert station_selection({PROFILE_ENV: "real", OAK_ENV: "off"}) == ("real", None, None, "off", None)
+    assert station_selection({PROFILE_ENV: "real", ARIA_ENV: "real"}) == ("real", None, None, None, "real")
     with pytest.raises(ValueError):
         station_selection({PROFILE_ENV: "sim"})
     with pytest.raises(ValueError):
         station_selection({PROFILE_ENV: "real", HAND_ENV: "orca"})
+
+
+def test_teleop_is_off_unless_asked_and_switches_the_policy_node():
+    assert "aria" not in {c.name for p in ("mock", "real") for c in components(p)}
+    comps = {c.name: c for c in components("real", aria="real")}
+    assert comps["aria"].params == ("source:=udp",) and comps["aria"].topic == "/aria/hand/right/landmarks"
+    assert comps["policy"].params == ("teleop:=true",)
+    assert {c.name: c for c in components("mock", aria="mock")}["aria"].params == ("source:=mock",)
+    assert "aria" not in {c.name for c in components("mock", aria="off")}
+    assert TELEOP_PLUGIN.startswith("deploy.policies.aria_teleop:")
+    with pytest.raises(ValueError):
+        components("mock", aria="quest")

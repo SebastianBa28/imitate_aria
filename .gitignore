@@ -49,3 +49,8 @@ datasets/
 *.egg-info/
 spike_realsense.png
 raw_data/
+
+# hand-mount / adapter CAD (often large): packages/deploy/assets/cad/
+packages/deploy/assets/cad/
+# robot meshes for the dashboard (3 MB; regenerate with packages/deploy/tools/convert_robot_meshes.py)
+!packages/deploy/assets/robot/meshes.bin

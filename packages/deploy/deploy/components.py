@@ -12,6 +12,9 @@ LIVE_AGE_S = 2.5        # a component's topic newer than this means it runs (pol
 # what the station's Processes card manages (set by the pixi station tasks; default: mock)
 PROFILE_ENV, HAND_ENV, CAMERA_ENV = "IMITATE_STATION_PROFILE", "IMITATE_STATION_HAND", "IMITATE_STATION_CAMERA"
 OAK_ENV = "IMITATE_STATION_OAK"
+ARIA_ENV = "IMITATE_STATION_ARIA"
+# teleop: with the aria component on, policy_node runs this plugin instead of policy.plugin (hand only)
+TELEOP_PLUGIN = "deploy.policies.aria_teleop:AriaTeleopPolicy"
 HAND_MOVES = ("hand_node moves the ORCA hand to its neutral pose on startup. Keep the fingers clear of "
               "objects and people.")
 
@@ -45,14 +48,15 @@ class Component:
         return cmd + (["--ros-args"] + args if args else [])
 
 
-def components(profile, hand=None, camera=None, oak=None, calibrate=False, policy=True):
+def components(profile, hand=None, camera=None, oak=None, calibrate=False, policy=True, aria=None):
     """Processes for a profile ("mock" or "real"), in start order. hand/camera/oak ("mock"|"real"|None, oak
     also "off") override the profile; the arm is only simulated in the mock profile (the real one runs on the
-    NUC)."""
+    NUC). aria ("mock"|"real"|"off"|None = off): teleop from the Aria glasses' hand tracking; it adds aria_node
+    and switches policy_node to TELEOP_PLUGIN. Never on by default, whatever the profile."""
     if profile not in ("mock", "real"):
         raise ValueError(f"profile must be mock or real, got {profile!r}")
     for name, value, allowed in (("hand", hand, ("mock", "real")), ("camera", camera, ("mock", "real")),
-                                 ("oak", oak, ("mock", "real", "off"))):
+                                 ("oak", oak, ("mock", "real", "off")), ("aria", aria, ("mock", "real", "off"))):
         if value not in (None, "", *allowed):
             raise ValueError(f"{name} must be {' or '.join(allowed)}, got {value!r}")
     mock_hand = (hand or profile) == "mock"
@@ -72,8 +76,14 @@ def components(profile, hand=None, camera=None, oak=None, calibrate=False, polic
                              ("camera:=oak",), node_name="mock_oak"))
     elif oak == "real":
         out.append(Component("oak", "deploy.nodes.oak_node", "OAK camera", contract.OAK_COLOR, requires=("depthai",)))
+    teleop = aria in ("mock", "real")
+    if teleop:
+        out.append(Component("aria", "deploy.nodes.aria_node",
+                             "Aria glasses (simulated)" if aria == "mock" else "Aria glasses (USB streamer)",
+                             contract.ARIA_HAND_RIGHT, (f"source:={'mock' if aria == 'mock' else 'udp'}",)))
     if policy:
-        out.append(Component("policy", "deploy.nodes.policy_node", "Policy node", contract.POLICY_STATE))
+        out.append(Component("policy", "deploy.nodes.policy_node", "Policy node (teleop)" if teleop else "Policy node",
+                             contract.POLICY_STATE, ("teleop:=true",) if teleop else ()))
     return out
 
 
@@ -87,12 +97,13 @@ def monitored(profile):
 
 
 def station_selection(env):
-    """(profile, hand, camera, oak) for the station's Processes card from the environment (PROFILE_ENV etc.,
-    set by the pixi station tasks). Raises ValueError on bad values."""
+    """(profile, hand, camera, oak, aria) for the station's Processes card from the environment (PROFILE_ENV
+    etc., set by the pixi station tasks). Raises ValueError on bad values."""
     get = lambda key: (env.get(key) or "").strip().lower() or None  # noqa: E731
     profile, hand, camera, oak = get(PROFILE_ENV) or "mock", get(HAND_ENV), get(CAMERA_ENV), get(OAK_ENV)
-    components(profile, hand=hand, camera=camera, oak=oak)   # validates
-    return profile, hand, camera, oak
+    aria = get(ARIA_ENV)
+    components(profile, hand=hand, camera=camera, oak=oak, aria=aria)   # validates
+    return profile, hand, camera, oak, aria
 
 
 def domain_refusal(profile, domain):

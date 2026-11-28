@@ -1,7 +1,8 @@
 // Station dashboard. Talks to deploy.station.server:
 //   GET /api/config, POST /api/command, POST /api/process, WS /ws (JSON snapshot/tick + binary JPEG: 1 byte channel, then the image)
 import { TimeChart, cssColor, fmt } from "./chart.js";
-import { SkeletonView, boxLines, chainFrames, dist, gridLines, pos, prepareChain, zAxis } from "./skeleton.js";
+import { SkeletonView, boxLines, chainFrames, chainLinkFrames, dist, gridLines, mul, pos, prepareChain, zAxis } from "./skeleton.js";
+import { MeshView, loadRobotMeshes } from "./mesh3d.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = 180 / Math.PI;
@@ -442,6 +443,10 @@ function drawCharts() {
 
 // --- robot skeletons ------------------------------------------------------------------------
 const FINGERS = ["thumb", "index", "middle", "ring", "pinky"];
+// Aria landmark chains (wrist 5 -> tip; 6-8-11-14-17 across the knuckles), as in packages/data/post_process.py
+const ARIA_CHAINS = [[5, 6, 7, 0], [5, 8, 9, 10, 1], [5, 11, 12, 13, 2], [5, 14, 15, 16, 3], [5, 17, 18, 19, 4],
+                     [6, 8, 11, 14, 17]];
+const ARIA_STALE_S = 0.5;   // tracked hand drawn faded when older than this
 const TRAIL_S = 3;          // end-effector trails
 const LAG_SEARCH_S = 3;     // how far back the lag estimate looks for the command matching the arm's position
 const PREVIEW_MAX_AGE_S = 1;
@@ -506,18 +511,18 @@ function updateDerived() {
       r.cursor.arm = meas.t[i];
     }
   }
-  const hq = series("hand.q"), hc = series("hand.cmd");
-  if (hq && hc) {
-    let lastCmd = null, lastPose = null;
+  // Hand: achieved fingertips vs the fingertip targets from your tracked hand (aria.targets)
+  const hq = series("hand.q"), ht = series("aria.targets");
+  if (hq && ht) {
     for (let i = 0; i < hq.t.length; i++) {
       if (hq.t[i] <= r.cursor.hand) continue;
       r.cursor.hand = hq.t[i];
-      const c = sampleAt(hc, hq.t[i]);
-      if (!c) continue;
-      if (!lastCmd || c.t !== lastCmd.t) { lastCmd = c; lastPose = handPose(c.v); }   // FK once per command
+      const tg = sampleAt(ht, hq.t[i]);
+      if (!tg || hq.t[i] - tg.t > ARIA_STALE_S) continue;      // no recent tracking: no error to show
       const a = handPose(hq.v[i]);
-      if (!a || !lastPose) continue;
-      pushDerived("derived.hand_err", hq.t[i], a.tips.reduce((sum, p, k) => sum + dist(p, lastPose.tips[k]), 0) / 5);
+      if (!a) continue;
+      const d = a.tips.reduce((sum, p, k) => sum + dist(p, [tg.v[3 * k], tg.v[3 * k + 1], tg.v[3 * k + 2]]), 0) / 5;
+      pushDerived("derived.hand_err", hq.t[i], d);
     }
   }
 }
@@ -551,7 +556,10 @@ function buildRobot() {
   const k = state.config.kinematics;
   if (!k) return;
   const fingers = Object.fromEntries(FINGERS.map((f) => [f, prepareChain(k.hand.fingers[f])]));
-  state.robot = { armChain: prepareChain(k.arm.chain), fingers, cursor: { arm: -Infinity, hand: -Infinity } };
+  state.robot = { armChain: prepareChain(k.arm.chain), fingers, cursor: { arm: -Infinity, hand: -Infinity },
+                  // ORCA at the flange: tower (+ forearm) fixed to the flange, palm turning with the wrist joint
+                  flangeTower: k.arm.T_flange_tower ? k.arm.T_flange_tower.flat() : null,
+                  wristChain: k.arm.wrist ? prepareChain(k.arm.wrist) : null };
 
   // hand bounds: open (zero), neutral, closed (upper limits) and halfway poses, plus a margin. Not the lower
   // limits: they bend every finger backwards at once, which would leave the usual poses small in the view.
@@ -573,7 +581,21 @@ function buildRobot() {
   const ab = [[Math.min(-0.1, ws.x[0]), Math.max(0.75, ws.x[1])], [Math.min(-0.4, ws.y[0]), Math.max(0.4, ws.y[1])],
               [0, Math.max(0.85, ws.z[1])]];
   state.robot.armBounds = ab;
-  state.robot.arm = new SkeletonView($("arm-view"), { bounds: ab, yaw: -0.55, pitch: 0.35 });
+  // default: the operator's view, behind the base looking along +x (screen right = robot right), a little from the right
+  state.robot.arm = new SkeletonView($("arm-view"), { bounds: ab, yaw: -1.2, pitch: 0.35 });
+  // real robot meshes (WebGL, mesh3d.js) under the 2D overlay, once loaded; the line skeleton until then or if
+  // WebGL / the converted assets (packages/deploy/assets/robot, tools/convert_robot_meshes.py) are missing
+  if (state.config.robot_assets) {
+    loadRobotMeshes().then((d) => {
+      if (!d) return;
+      try {
+        state.robot.meshes = MeshView.create($("arm-view"), d.manifest, d.bin);
+        state.robot.arm.dirty = true;
+      } catch (e) {
+        console.warn("robot meshes unavailable, keeping the line skeleton:", e);
+      }
+    });
+  }
   state.robot.grid = gridLines([-0.2, ab[0][1]], ab[1], 0.1);
   state.robot.workspace = boxLines(ws);
 
@@ -582,8 +604,8 @@ function buildRobot() {
     series: [{ label: "cmd − measured", color: "var(--s2)", scale: 1000, get: () => series("derived.arm_err") }],
   });
   state.robot.handChart = new TimeChart($("hand-err-chart"), {
-    title: "Fingertip error (mean)", unit: "mm", digits: 1, minSpan: 5,
-    series: [{ label: "fingertip error", color: "var(--s2)", scale: 1000, get: () => series("derived.hand_err") }],
+    title: "Achieved − target (mean)", unit: "mm", digits: 1, minSpan: 5,
+    series: [{ label: "achieved − target", color: "var(--s2)", scale: 1000, get: () => series("derived.hand_err") }],
   });
 }
 
@@ -599,28 +621,75 @@ function drawArm() {
   const q = latest("arm.q"), m = latest("arm.pos"), c = latest("arm.cmd"), p = latest("policy.arm");
   const now = serverNow();
   const previewOn = state.policy.mode === "preview" && p && now - p.t < PREVIEW_MAX_AGE_S;
-  const key = [q?.t, m?.t, c?.t, previewOn && p.t, state.connected, Math.floor(now)].join();
+  const key = [q?.t, m?.t, c?.t, previewOn && p.t, r.flangeTower && latest("hand.q")?.t, state.connected,
+               Math.floor(now)].join();
   if (!r.arm.needs(key)) return;
 
   const lines = [
     ...r.grid.map((pts) => ({ pts, color: "var(--grid)", width: 1 })),
     ...r.workspace.map((pts) => ({ pts, color: "var(--axis)", width: 1, dash: [4, 4] })),
   ];
-  const dots = [{ p: [0, 0, 0], color: "var(--muted)", r: 4, label: "base", labelColor: "var(--muted)" }];
+  const dots = [{ p: [0, 0, 0], color: "var(--muted)", r: 4 }];
+  // robot axes at the base: +x away from the base, +y the robot's left, +z up
+  for (const v of [[0.15, 0, 0], [0, 0.15, 0], [0, 0, 0.15]]) {
+    lines.push({ pts: [[0, 0, 0], v], color: "var(--muted)", width: 1.5 });
+    dots.push({ p: v, color: "var(--muted)", r: 1.5 });
+  }
   const frames = armFrames(q && q.v);
+  const models = [];   // robot meshes (mesh3d.js), when loaded: [{mesh, T}]
   let ee = null;
   if (frames) {
-    const pts = [];
-    for (const T of frames) {
-      const pt = pos(T);
-      if (!pts.length || dist(pts[pts.length - 1], pt) > 1e-6) pts.push(pt);
-    }
-    lines.push({ pts, color: "var(--s1)", width: 5, alpha: 0.85 });
-    for (const pt of pts.slice(1, -1)) dots.push({ p: pt, color: "var(--surface)", r: 2.5 });
     const T = frames[frames.length - 1];
     ee = pos(T);
-    const z = zAxis(T);
-    lines.push({ pts: [ee, [ee[0] + 0.06 * z[0], ee[1] + 0.06 * z[1], ee[2] + 0.06 * z[2]]], color: "var(--s1)", width: 2 });
+    if (r.meshes) {
+      const links = chainLinkFrames(r.armChain, q.v);
+      for (const [name, Tl] of Object.entries(links || {})) models.push({ mesh: name, T: Tl });
+    } else {
+      const pts = [];
+      for (const F of frames) {
+        const pt = pos(F);
+        if (!pts.length || dist(pts[pts.length - 1], pt) > 1e-6) pts.push(pt);
+      }
+      lines.push({ pts, color: "var(--s1)", width: 5, alpha: 0.85 });
+      for (const pt of pts.slice(1, -1)) dots.push({ p: pt, color: "var(--surface)", r: 2.5 });
+    }
+    const hq = latest("hand.q");
+    const hv = hq ? hq.v : state.config.hand_neutral;
+    const wristLinks = r.flangeTower ? chainLinkFrames(r.wristChain, hv) : null;
+    if (wristLinks) {
+      // the ORCA at the flange (arm.T_flange_mount): tower fixed to the flange, palm at the live wrist angle
+      // (hand.q[0]); equals arm_retarget.flange_to_palm(mount, wrist), tests/test_station_core.py
+      const Tt = mul(T, r.flangeTower);
+      const Tp = mul(Tt, wristLinks.palm);
+      const at = (p) => [Tp[0] * p[0] + Tp[1] * p[1] + Tp[2] * p[2] + Tp[3],
+                         Tp[4] * p[0] + Tp[5] * p[1] + Tp[6] * p[2] + Tp[7],
+                         Tp[8] * p[0] + Tp[9] * p[1] + Tp[10] * p[2] + Tp[11]];
+      const pose = handPose(hv);
+      if (pose) {
+        const f = pose.fingers;
+        if (r.meshes) {
+          models.push({ mesh: "tower", T: Tt });   // forearm + tower, fixed to the flange
+          models.push({ mesh: "palm", T: Tp });
+          for (const name of FINGERS) {
+            const links = chainLinkFrames(r.fingers[name], hv);
+            for (const [link, Tl] of Object.entries(links || {})) models.push({ mesh: link, T: mul(Tp, Tl) });
+          }
+        } else {
+          lines.push({ pts: [ee, at([0, 0, 0])], color: "var(--s1)", width: 3, alpha: 0.6 });   // plate + forearm
+          lines.push({ pts: [[0, 0, 0], f.thumb[0], f.index[0], f.middle[0], f.ring[0], f.pinky[0], [0, 0, 0]].map(at),
+                       color: "var(--s1)", width: 1.5, alpha: 0.8 });
+          for (const name of FINGERS) lines.push({ pts: f[name].map(at), color: "var(--s1)", width: 2, alpha: 0.9 });
+        }
+        dots.push({ p: at(f.thumb[f.thumb.length - 1]), color: "var(--s1)", r: 3 });
+        // palm normal: which way the palm faces
+        const c = at([0, 0, 0.07]), n = at([0, 0.12, 0.07]);
+        lines.push({ pts: [c, n], color: "var(--s3)", width: 2.5 });
+        dots.push({ p: n, color: "var(--s3)", r: 3.5 });
+      }
+    } else if (!r.meshes) {
+      const z = zAxis(T);
+      lines.push({ pts: [ee, [ee[0] + 0.06 * z[0], ee[1] + 0.06 * z[1], ee[2] + 0.06 * z[2]]], color: "var(--s1)", width: 2 });
+    }
   } else if (m && finite(m.v)) {
     ee = m.v;   // no joint angles: the end effector alone
   }
@@ -629,10 +698,11 @@ function drawArm() {
     lines.push({ pts: trail("arm.cmd", now - TRAIL_S), color: "var(--s2)", width: 1.5, alpha: 0.7, dash: [3, 3] });
     if (ee) lines.push({ pts: [ee, c.v], color: "var(--s2)", width: 1.5, dash: [2, 3] });
   }
-  if (ee) dots.push({ p: ee, color: "var(--s1)", r: 5, label: frames ? "end effector" : "end effector (no joint data)", labelDy: 10 });
-  if (c && finite(c.v)) dots.push({ p: c.v, color: "var(--s2)", r: 6, ring: true, label: "commanded", labelDy: -10 });
-  if (previewOn && finite(p.v)) dots.push({ p: p.v, color: "var(--s3)", r: 6, ring: true, label: "policy", labelDy: -10 });
+  if (ee) dots.push({ p: ee, color: "var(--s1)", r: 5 });
+  if (c && finite(c.v)) dots.push({ p: c.v, color: "var(--s2)", r: 6, ring: true });
+  if (previewOn && finite(p.v)) dots.push({ p: p.v, color: "var(--s3)", r: 6, ring: true });
   r.arm.draw({ lines, dots }, key);
+  if (r.meshes) r.meshes.render(r.arm, models);   // same camera: the view has just fitted itself
 
   // readouts
   const measured = m && finite(m.v) ? m.v : ee;
@@ -646,47 +716,64 @@ function drawArm() {
     : "Drag to rotate, double-click to reset.";
 }
 
+// angle (rad) between bones a->b and b->c
+function boneAngle(a, b, c) {
+  const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+  const d = (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(...u) * Math.hypot(...v));
+  return Math.acos(Math.max(-1, Math.min(1, d)));
+}
+
+function addHandPose(lines, dots, pose, color, width, alpha, dash, tipLabels) {
+  if (!pose) return;
+  const f = pose.fingers;
+  const palm = [[0, 0, 0], f.thumb[0], f.index[0], f.middle[0], f.ring[0], f.pinky[0], [0, 0, 0]];
+  lines.push({ pts: palm, color, width: Math.max(1, width - 1.5), alpha: alpha * 0.7, dash });
+  for (const name of FINGERS) {
+    lines.push({ pts: f[name], color, width, alpha, dash });
+    const tip = f[name][f[name].length - 1];
+    dots.push({ p: tip, color, r: width > 2.5 ? 3.5 : 2.5, label: tipLabels && name === "thumb" ? "thumb" : "",
+                labelColor: "var(--muted)" });
+  }
+}
+
 function drawHand() {
   const r = state.robot;
-  const a = latest("hand.q"), c = latest("hand.cmd"), p = latest("policy.hand");
+  const a = latest("hand.q"), lm = latest("aria.palm"), tg = latest("aria.targets");
   const now = serverNow();
-  const previewOn = state.policy.mode === "preview" && p && now - p.t < PREVIEW_MAX_AGE_S;
-  const key = [a?.t, c?.t, previewOn && p.t, state.connected, Math.floor(now)].join();
+  const key = [a?.t, lm?.t, state.connected, Math.floor(now)].join();
   if (!r.hand.needs(key)) return;
 
   const lines = [], dots = [];
-  const add = (pose, color, width, alpha, dash, tipLabels) => {
-    if (!pose) return;
-    const f = pose.fingers;
-    const palm = [[0, 0, 0], f.thumb[0], f.index[0], f.middle[0], f.ring[0], f.pinky[0], [0, 0, 0]];
-    lines.push({ pts: palm, color, width: Math.max(1, width - 1.5), alpha: alpha * 0.7, dash });
-    for (const name of FINGERS) {
-      lines.push({ pts: f[name], color, width, alpha, dash });
-      const tip = f[name][f[name].length - 1];
-      dots.push({ p: tip, color, r: width > 2.5 ? 3.5 : 2.5, label: tipLabels && name === "thumb" ? "thumb" : "",
-                  labelColor: "var(--muted)" });
-    }
-  };
-  const cmdPose = c ? handPose(c.v) : null, achieved = a ? handPose(a.v) : null;
-  add(previewOn ? handPose(p.v) : null, "var(--s3)", 2, 0.9, [4, 3], false);
-  add(cmdPose, "var(--s2)", 2, 0.9, [], false);
-  add(achieved, "var(--s1)", 3.5, 1, [], true);
+  const achieved = a ? handPose(a.v) : null;
+  const stale = !lm || now - lm.t > ARIA_STALE_S;
+  const P = (i) => [lm.v[3 * i], lm.v[3 * i + 1], lm.v[3 * i + 2]];
+  if (lm) {
+    for (const ch of ARIA_CHAINS) lines.push({ pts: ch.map(P), color: "var(--ink-2)", width: 2.5, alpha: stale ? 0.3 : 0.9 });
+    for (const i of [0, 1, 2, 3, 4]) dots.push({ p: P(i), color: "var(--ink-2)", r: 2.5 });
+  }
+  addHandPose(lines, dots, achieved, "var(--s1)", 3.5, 1, [], true);
+  const T = (k) => [tg.v[3 * k], tg.v[3 * k + 1], tg.v[3 * k + 2]];
+  if (tg) {
+    FINGERS.forEach((_, k) => {
+      dots.push({ p: T(k), color: "var(--s2)", r: 5, ring: true });
+      if (achieved) lines.push({ pts: [T(k), achieved.tips[k]], color: "var(--s2)", width: 1, dash: [2, 3] });
+    });
+  }
   r.hand.draw({ lines, dots }, key);
 
-  if (achieved && cmdPose) {
-    const d = achieved.tips.map((t, k) => dist(t, cmdPose.tips[k]));
+  if (achieved && tg) {
+    const d = FINGERS.map((_, k) => dist(achieved.tips[k], T(k)));
     $("hand-err").textContent = `${(d.reduce((x, y) => x + y, 0) / 5 * 1000).toFixed(1)} mm (max ${(Math.max(...d) * 1000).toFixed(1)})`;
-    let worst = -1, worstErr = 0;
-    a.v.forEach((x, i) => {
-      const y = c.v[i];
-      if (x !== null && y !== null && Math.abs(x - y) > worstErr) { worstErr = Math.abs(x - y); worst = i; }
-    });
-    $("hand-jerr").textContent = worst < 0 ? "–" : `${(worstErr * DEG).toFixed(1)}° ${state.config.joint_names[worst]}`;
-  } else {
-    $("hand-err").textContent = "–";
-    $("hand-jerr").textContent = "–";
-  }
-  $("hand-cmd-age").textContent = ageText(c?.t);
+  } else $("hand-err").textContent = "–";
+  if (lm && a) {
+    const yours = boneAngle(P(6), P(7), P(0)) * DEG;
+    const orca = a.v[state.config.joint_names.indexOf("thumb_dip")] * DEG;
+    $("hand-jerr").textContent = `${yours.toFixed(0)}° / ${orca.toFixed(0)}°`;
+  } else $("hand-jerr").textContent = "–";
+  $("hand-track-age").textContent = ageText(lm?.t);
+  $("hand-hint").textContent = !lm ? "No tracked hand yet: is the Aria glasses component running (teleop)?"
+    : stale ? "Hand not tracked right now (showing the last pose, faded)."
+    : "Your hand rotated into the ORCA palm frame and scaled to its size. Drag to rotate, double-click to reset.";
 }
 
 function drawRobot() {

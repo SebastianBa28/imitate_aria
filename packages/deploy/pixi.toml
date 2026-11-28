@@ -7,6 +7,7 @@
 #   pixi run mock            # whole station with simulated hand, arm and camera -> http://127.0.0.1:8000
 #   pixi run -e hw real      # ORCA hand + RealSense (the Franka controller runs on its own machine)
 #   pixi run -e hw station-real  # dashboard only, start the real hand/camera/policy from its Processes card
+#   pixi run teleop          # Aria-glasses teleop of the hand, all simulated (pixi run -e hw station-teleop-real: real)
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
 [workspace]
@@ -69,6 +70,11 @@ real = { cmd = "ros2 launch launch/robot.launch.py profile:=real", env = { ROS_D
 real-arm = { cmd = "ros2 launch launch/robot.launch.py profile:=real hand:=mock", env = { ROS_DOMAIN_ID = "7" } }
 # dashboard alone; it starts and stops the mock nodes itself (Processes card), so domain 0
 station = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "0" } }
+# teleop from the Aria glasses' hand tracking (hand only; aria_node + AriaTeleopPolicy, see launch aria:=)
+# teleop: everything simulated, glasses included. teleop-glasses: real glasses (run
+# `uv run python packages/data/aria_stream.py` from the repo root alongside), simulated hand and arm.
+teleop = { cmd = "ros2 launch launch/robot.launch.py profile:=mock aria:=mock", env = { ROS_DOMAIN_ID = "0" } }
+teleop-glasses = { cmd = "ros2 launch launch/robot.launch.py profile:=mock aria:=real", env = { ROS_DOMAIN_ID = "0" } }
 spike-env = "python spike/check_env.py"
 spike-ping = { cmd = "python spike/ros_ping.py", env = { ROS_DOMAIN_ID = "7" } }
 spike-realsense = "python spike/realsense_check.py"
@@ -79,3 +85,6 @@ spike-orca = "python spike/orca_check.py"
 [feature.hw.tasks]
 station-real = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real" } }
 station-real-arm = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real", IMITATE_STATION_HAND = "mock" } }
+# teleop on the real hand: dashboard alone, start the hand, "Aria glasses" (needs aria_stream.py running) and the
+# teleop policy node from its Processes card; Preview first, then Live
+station-teleop-real = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real", IMITATE_STATION_ARIA = "real" } }
