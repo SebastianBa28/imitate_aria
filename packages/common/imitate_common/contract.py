@@ -19,7 +19,7 @@ ARM_FRAME = "world"
 ARM_JOINT_STATE = "/paco/joint_states"
 ARM_JOINT_NAMES = tuple(f"right_joint{i}" for i in range(1, 8))
 
-# camera (RealSense D435)
+# main camera (a Luxonis OAK; the policy reads these)
 CAMERA_COLOR = "/camera/color/image_raw"           # sensor_msgs/Image rgb8
 CAMERA_DEPTH = "/camera/depth/image_raw"           # sensor_msgs/Image 16UC1, mm, aligned to color
 CAMERA_INFO = "/camera/color/camera_info"          # sensor_msgs/CameraInfo
