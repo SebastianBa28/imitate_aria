@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Imitation-learning data pipeline: record demonstrations with Meta Project Aria Gen2 glasses, turn each
 `.vrs` into 3D object-point and hand trajectories (AINA recipe, arXiv 2511.16661), then pack all
 recordings into a LeRobot dataset on the Hugging Face Hub. A second pipeline (`scene_*.py`) does the same for
-in-scene demos from fixed RGB-D cameras (D435 + OAK, recorded with `packages/deploy/tools/record_cams.py` on
+in-scene demos from fixed RGB-D cameras (two OAKs; earlier demos D435 + OAK, recorded with `packages/deploy/tools/record_cams.py` on
 branch `in-scene`), fused into a ChArUco-calibrated table frame. `packages/policy/il.py` and
 `packages/deploy/control.py` are empty placeholders, and `packages/common/`, `packages/deploy/{deploy,launch,tests}`
 hold no source yet. All working code is in `packages/data/`.
@@ -105,8 +105,34 @@ not `_aina.npz`.
   A4; measure one, pass `--square-mm` if different) → calibration clip (board flat 2 s, then moved slowly through
   both views 10–15 s) → demos with `--data-dir raw_data/scene` → another calibration clip at the end to catch a
   camera that moved → `scene_pack.py` → `scene_calib.py` → `scene_process.py`.
-- **Not built yet:** hand-eye calibration (`T_base_world`, null in `calib.json`). Tag on the end effector, seen by
-  one camera is enough (camera↔camera gives the other), 10–15 varied-rotation poses, `cv2.calibrateHandEye`. The
-  capture tool needs ROS + the arm, so it belongs on the deploy side; demos need no re-processing when it lands.
+- **Cameras changed (2026-11-29):** the D435 was replaced by a second OAK, so recordings now have `oak` + `oak_1`.
 - **Licence:** WiLoR downloads the MANO hand model (non-commercial licence).
 - **Pending:** `log.py --push` of `datasets/imitate-aria` (public repo is fine) awaits the user's go-ahead.
+
+## To do: calibration / solver
+
+Frames: `world` = table (ChArUco flat at the start of each calib clip, done). Missing: `T_base_world` (robot base ←
+table), so the policy can be trained in, and command, the Franka's base frame (Cartesian targets are base-frame).
+
+1. **Recorder fix (branch `in-scene`, `record_cams.py` `discover()`):** with two OAKs the ids `oak` / `oak_1`
+   follow USB discovery order, which can swap between recordings. Sort by serial:
+   `sorted(dai.Device.getAllAvailableDevices(), key=lambda d: d.getMxId())`.
+2. **Serial check (`scene_process.py`):** refuse a camera whose `meta.json` `device.serial` differs from the calib
+   clip's (today only K and size are compared, too weak for two same-model OAKs). Store the serial per camera in
+   `calib.json` (`scene_calib.py`).
+3. **Hand-eye capture (deploy side, needs ROS + arm):** the robot hand is taken off; a marker (prefer a small
+   rigid ChArUco, e.g. 3x3; a single ArUco >= 6-8 cm otherwise) is fixed on the flange, centring not needed (its
+   offset is solved). 10–15 poses spread over the workspace with varied rotations (~±30° about all axes), still at
+   each pose, seen by at least one camera. Per pose: the EE pose from ROS + one frame per camera. Keep the Desk
+   end-effector setting fixed for the whole capture (a constant offset is absorbed). Stopgap until a tool exists:
+   a 2 s `record-cams --name handeye` clip per pose + `ros2 topic echo --once <ee_pose_topic> > handeye_poseNN.yaml`.
+4. **Solver (`aina`, e.g. `scene_handeye.py`):** detect the marker per pose, its pose in world via the camera's
+   `T_world_cam` from the same session's calib; solve `cv2.calibrateRobotWorldHandEye` for `T_base_world` and
+   `T_flange_marker`; report per-pose residuals (mm / deg); write `T_base_world` into `calib.json`. Test on
+   synthetic poses first.
+5. **Robot-frame dataset option (`dataset_io.py`):** apply `T_base_world` from the episode's `calib.json` when
+   writing scene episodes (points, hand landmarks, wrist poses); refuse if it is missing. The npz stays in the
+   table frame, so a re-calibration only means rebuilding the dataset, not re-processing.
+6. **Later:** retarget human hand keypoints (fingertips, wrist) to the robot hand (AINA-style) at policy/deploy time.
+7. **Real-data validation:** first lab calib clip + demos: calib RMS < ~1 px, `calib_check.jpg`, cross-camera
+   centroid gap in `_stats.json`, fused hands overlay in both views; end-of-session calib clip to detect drift.
