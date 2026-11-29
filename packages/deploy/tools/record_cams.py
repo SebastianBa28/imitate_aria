@@ -7,10 +7,11 @@ the robot and anchors the Aria demos in the robot frame. Keep the cameras fixed 
 deployment; putting the points in the robot frame needs a camera-to-robot calibration (not done yet).
 
     cd packages/deploy
-    pixi run -e hw record-cams --name cup_insc                     # all cameras; ENTER stops
-    pixi run -e hw record-cams --name cup_insc --cams d435 --preview --note "d435 left, oak right"
+    pixi run -e hw record-cams --name cup_insc                     # every OAK; ENTER stops
+    pixi run -e hw record-cams --name calib --preview --note "oak back, oak_1 side"
+    pixi run -e hw record-cams --name cup_insc --cams d435,oak     # also RealSense cameras (none at the station now)
 
-The cameras must be free: stop realsense_node first (dashboard Processes card, or the launch).
+The cameras must be free: stop oak_node / realsense_node first (dashboard Processes card, or the launch).
 Modes: RealSense at its highest 30 fps modes (D435: colour 1920x1080, depth 1280x720, >= ~30 cm);
 OAK colour 1920x1080 (1080p ISP of the IMX378; autofocus locked at the calibrated lens position so the
 intrinsics hold), stereo depth from the 400p mono pair aligned to colour on the device at 960x540 and
@@ -18,10 +19,12 @@ upscaled (nearest) to 1920x1080 on the host.
 
 Output: <repo>/raw_data/cams/<name>_<mon><day>[_N]/
     session.json                 cameras, note, start time
-    <cam>/color/000000.jpg ...   RGB, JPEG quality --jpeg-quality    (<cam> = d435, oak, d435_1, ...)
+    <cam>/color/000000.jpg ...   RGB, JPEG quality --jpeg-quality    (<cam> = oak, oak_1, d435, ...)
     <cam>/depth/000000.png ...   uint16 millimetres aligned to colour (same pixel = same point), 0 = none
     <cam>/frames.csv             index, frame numbers, t_capture_s, t_host_s
     <cam>/meta.json              device, modes, colour intrinsics + distortion, results
+Camera ids are numbered per kind in serial order (OAK MxId / RealSense serial), so the same unit gets the same
+id in every recording as long as the same cameras are plugged in; meta.json device.serial says which unit it was.
 Within a camera, frame i of color/ and depth/ is row i of frames.csv. Across cameras, pair frames by
 t_capture_s (host wall-clock seconds at capture; both drivers sync their clocks to the host). Cameras are
 not hardware-synced: pairs can be up to ~half a frame (17 ms) apart.
@@ -209,82 +212,96 @@ class RealSense(Camera):
             pass
 
 
+def open_oak(info, fps, ir_ma=0):
+    """Open one OAK in the recording mode: colour 1920x1080 (1080p ISP, autofocus locked at the calibrated lens
+    position), stereo depth (400p monos) aligned to colour on the device at 960x540, colour + depth paired on the
+    device. Returns (device, queue of synced groups "rgb"/"depth", meta dict, summary text). Shared with
+    record_handeye.py so both record with the same intrinsics."""
+    import depthai as dai
+    device = dai.Device(info, maxUsbSpeed=dai.UsbSpeed.SUPER)
+    usb = str(device.getUsbSpeed()).rsplit(".", 1)[-1]
+    calib = device.readCalibration()
+    a = dai.CameraBoardSocket.CAM_A
+    w, h = 1920, 1080
+    lens = calib.getLensPosition(a)
+
+    p = dai.Pipeline()
+    rgb = p.create(dai.node.ColorCamera)
+    rgb.setBoardSocket(a)
+    rgb.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
+    rgb.setFps(fps)
+    if lens:   # autofocus would change the intrinsics: hold the lens where it was calibrated
+        rgb.initialControl.setManualFocus(lens)
+    mono = []
+    for sock in (dai.CameraBoardSocket.CAM_B, dai.CameraBoardSocket.CAM_C):
+        m = p.create(dai.node.MonoCamera)
+        m.setBoardSocket(sock)
+        m.setResolution(dai.MonoCameraProperties.SensorResolution.THE_400_P)
+        m.setFps(fps)
+        mono.append(m)
+    st = p.create(dai.node.StereoDepth)
+    st.setDefaultProfilePreset(dai.node.StereoDepth.PresetMode.DEFAULT)
+    st.initialConfig.setMedianFilter(dai.StereoDepthProperties.MedianFilter.KERNEL_7x7)
+    st.setLeftRightCheck(True)       # fewer wrong depths at occlusion edges (fingers)
+    st.setExtendedDisparity(False)   # True halves the min depth (~35 -> ~20 cm) but costs fps and the median filter
+    st.setSubpixel(True)
+    st.setDepthAlign(a)
+    # aligning at full 1080p on the device caps it at ~26 fps (+150 ms latency); the depth comes from
+    # 640x400 monos anyway, so align at 960x540 and upscale (nearest) on the host: no information lost
+    st.setOutputSize(w // 2, h // 2)
+    mono[0].out.link(st.left)
+    mono[1].out.link(st.right)
+    sync = p.create(dai.node.Sync)   # pairs colour and depth by timestamp on the device
+    sync.setSyncThreshold(datetime.timedelta(milliseconds=17))
+    rgb.isp.link(sync.inputs["rgb"])
+    st.depth.link(sync.inputs["depth"])
+    xout = p.create(dai.node.XLinkOut)
+    xout.setStreamName("sync")
+    sync.out.link(xout.input)
+    device.startPipeline(p)
+    if ir_ma:
+        device.setIrLaserDotProjectorBrightness(ir_ma)
+    queue = device.getOutputQueue("sync", maxSize=8, blocking=False)
+
+    K = np.array(calib.getCameraIntrinsics(a, w, h))
+    name = device.getDeviceName() if hasattr(device, "getDeviceName") else calib.getEepromData().productName
+    meta = {
+        "device": {"name": name, "serial": info.getMxId(), "usb": usb, "lens_position": lens,
+                   "sensors": {str(k).rsplit(".", 1)[-1]: v for k, v in device.getCameraSensorNames().items()}},
+        "fps": fps, "color_size": [w, h], "depth_sensor_size": [640, 400],
+        "depth": {"unit": "mm", "dtype": "uint16", "aligned_to": "color", "invalid": 0,
+                  "aligned_on_device_at": [w // 2, h // 2], "upscaled": "nearest, to the colour size"},
+        "intrinsics": {"width": w, "height": h, "fx": K[0, 0], "fy": K[1, 1], "ppx": K[0, 2], "ppy": K[1, 2],
+                       "model": "opencv_rational (k1,k2,p1,p2,k3,k4,k5,k6,s1..s4,tx,ty)",
+                       "coeffs": list(calib.getDistortionCoefficients(a))},
+        "ir_dot_projector_ma": ir_ma,
+    }
+    summary = f"{name} colour {w}x{h}, depth 640x400 stereo aligned to colour (960x540 -> {w}x{h}) @ {fps} fps, USB {usb}"
+    return device, queue, meta, summary
+
+
+def depth_to_color_size(bgr, depth):
+    """OAK depth comes at half the colour size: upscale (nearest) so pixel (u, v) is the same point in both."""
+    h, w = bgr.shape[:2]
+    if depth.shape[:2] != (h, w):
+        depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
+    return depth
+
+
 class Oak(Camera):
     kind = "oak"
 
     def __init__(self, cam_id, root, args, pool, go, stop, info):
         super().__init__(cam_id, root, args, pool, go, stop)
-        import depthai as dai
-        self.dai = dai
-        self.device = dai.Device(info, maxUsbSpeed=dai.UsbSpeed.SUPER)
-        usb = str(self.device.getUsbSpeed()).rsplit(".", 1)[-1]
-        if usb not in ("SUPER", "SUPER_PLUS"):
-            print(f"WARNING: {cam_id} on USB {usb}: use a USB 3 port/cable", flush=True)
-        calib = self.device.readCalibration()
-        a = dai.CameraBoardSocket.CAM_A
-        w, h = 1920, 1080
-        lens = calib.getLensPosition(a)
-
-        p = dai.Pipeline()
-        rgb = p.create(dai.node.ColorCamera)
-        rgb.setBoardSocket(a)
-        rgb.setResolution(dai.ColorCameraProperties.SensorResolution.THE_1080_P)
-        rgb.setFps(args.fps)
-        if lens:   # autofocus would change the intrinsics: hold the lens where it was calibrated
-            rgb.initialControl.setManualFocus(lens)
-        mono = []
-        for sock in (dai.CameraBoardSocket.CAM_B, dai.CameraBoardSocket.CAM_C):
-            m = p.create(dai.node.MonoCamera)
-            m.setBoardSocket(sock)
-            m.setResolution(dai.MonoCameraProperties.SensorResolution.THE_400_P)
-            m.setFps(args.fps)
-            mono.append(m)
-        st = p.create(dai.node.StereoDepth)
-        st.setDefaultProfilePreset(dai.node.StereoDepth.PresetMode.DEFAULT)
-        st.initialConfig.setMedianFilter(dai.StereoDepthProperties.MedianFilter.KERNEL_7x7)
-        st.setLeftRightCheck(True)       # fewer wrong depths at occlusion edges (fingers)
-        st.setExtendedDisparity(False)   # True halves the min depth (~35 -> ~20 cm) but costs fps and the median filter
-        st.setSubpixel(True)
-        st.setDepthAlign(a)
-        # aligning at full 1080p on the device caps it at ~26 fps (+150 ms latency); the depth comes from
-        # 640x400 monos anyway, so align at 960x540 and upscale (nearest) on the host: no information lost
-        st.setOutputSize(w // 2, h // 2)
-        mono[0].out.link(st.left)
-        mono[1].out.link(st.right)
-        sync = p.create(dai.node.Sync)   # pairs colour and depth by timestamp on the device
-        sync.setSyncThreshold(datetime.timedelta(milliseconds=17))
-        rgb.isp.link(sync.inputs["rgb"])
-        st.depth.link(sync.inputs["depth"])
-        xout = p.create(dai.node.XLinkOut)
-        xout.setStreamName("sync")
-        sync.out.link(xout.input)
-        self.device.startPipeline(p)
-        if args.oak_ir_ma:
-            self.device.setIrLaserDotProjectorBrightness(args.oak_ir_ma)
-        self.queue = self.device.getOutputQueue("sync", maxSize=8, blocking=False)
+        self.device, self.queue, meta, self.summary = open_oak(info, args.fps, args.oak_ir_ma)
+        if meta["device"]["usb"] not in ("SUPER", "SUPER_PLUS"):
+            print(f"WARNING: {cam_id} on USB {meta['device']['usb']}: use a USB 3 port/cable", flush=True)
         self.clock_offset = time.time() - time.monotonic()   # depthai timestamps are host steady_clock
-
-        K = np.array(calib.getCameraIntrinsics(a, w, h))
-        name = self.device.getDeviceName() if hasattr(self.device, "getDeviceName") else calib.getEepromData().productName
-        self.meta.update({
-            "device": {"name": name, "serial": info.getMxId(), "usb": usb, "lens_position": lens,
-                       "sensors": {str(k).rsplit(".", 1)[-1]: v for k, v in self.device.getCameraSensorNames().items()}},
-            "fps": args.fps, "stride": args.stride, "color_size": [w, h], "depth_sensor_size": [640, 400],
-            "depth": {"unit": "mm", "dtype": "uint16", "aligned_to": "color", "invalid": 0,
-                      "aligned_on_device_at": [w // 2, h // 2], "upscaled": "nearest, to the colour size"},
-            "intrinsics": {"width": w, "height": h, "fx": K[0, 0], "fy": K[1, 1], "ppx": K[0, 2], "ppy": K[1, 2],
-                           "model": "opencv_rational (k1,k2,p1,p2,k3,k4,k5,k6,s1..s4,tx,ty)",
-                           "coeffs": list(calib.getDistortionCoefficients(a))},
-            "ir_dot_projector_ma": args.oak_ir_ma,
-        })
-        self.summary = f"{name} colour {w}x{h}, depth 640x400 stereo aligned to colour (960x540 -> {w}x{h}) " \
-                       f"@ {args.fps} fps, USB {usb}"
+        meta["stride"] = args.stride
+        self.meta.update(meta)
 
     def write(self, i, bgr, depth):
-        h, w = bgr.shape[:2]
-        if depth.shape[:2] != (h, w):
-            depth = cv2.resize(depth, (w, h), interpolation=cv2.INTER_NEAREST)
-        self.save(i, bgr, depth)
+        self.save(i, bgr, depth_to_color_size(bgr, depth))
 
     def loop(self):
         got = 0
@@ -320,18 +337,21 @@ class Oak(Camera):
 
 
 def discover(want):
-    """[(kind, handle)] for connected cameras of the wanted kinds."""
+    """[(kind, handle)] for connected cameras of the wanted kinds, sorted by serial within a kind: USB discovery
+    order can change between recordings, and the ids (oak, oak_1) must keep naming the same unit, or a calibration
+    clip's T_world_cam would be applied to the other camera."""
     found = []
     if "d435" in want or "realsense" in want:
         try:
             import pyrealsense2 as rs
-            found += [("d435", d) for d in rs.context().query_devices()]
+            devs = sorted(rs.context().query_devices(), key=lambda d: d.get_info(rs.camera_info.serial_number))
+            found += [("d435", d) for d in devs]
         except ImportError:
             print("pyrealsense2 missing: RealSense cameras skipped (use the hw env)")
     if "oak" in want:
         try:
             import depthai as dai
-            found += [("oak", d) for d in dai.Device.getAllAvailableDevices()]
+            found += [("oak", d) for d in sorted(dai.Device.getAllAvailableDevices(), key=lambda d: d.getMxId())]
         except ImportError:
             print("depthai missing: OAK cameras skipped (use the hw env)")
     return found
@@ -340,7 +360,8 @@ def discover(want):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", required=True, help="demo name, e.g. cup_insc")
-    ap.add_argument("--cams", default="d435,oak", help="kinds to record, comma-separated: d435, oak (default both)")
+    ap.add_argument("--cams", default="oak", help="kinds to record, comma-separated: oak, d435 (default: oak, the "
+                    "station's two OAKs; the D435 is no longer used)")
     ap.add_argument("--data-dir", default=str(REPO_ROOT / "raw_data" / "cams"))
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--stride", type=int, default=1, help="save every Nth frame (3 = 10 Hz, AINA's rate)")

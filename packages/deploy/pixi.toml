@@ -79,5 +79,8 @@ spike-orca = "python spike/orca_check.py"
 [feature.hw.tasks]
 station-real = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real" } }
 station-real-arm = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real", IMITATE_STATION_HAND = "mock" } }
-# in-scene human demo from every connected RealSense/OAK (colour + aligned depth, camera only): tools/record_cams.py
+# in-scene human demo / calibration clip from every connected OAK (colour + aligned depth, camera only): tools/record_cams.py
 record-cams = "python tools/record_cams.py"
+# hand-eye capture: OAK frames + the arm's end-effector pose (and joint states) per pose, listening on the
+# NUC's domain 7 (never commands the arm): tools/record_handeye.py
+record-handeye = { cmd = "python tools/record_handeye.py", env = { ROS_DOMAIN_ID = "7" } }

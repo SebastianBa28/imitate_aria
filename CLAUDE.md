@@ -46,7 +46,8 @@ pixi run station                     # dashboard alone (domain 0); start/stop th
 pixi run -e hw station-real          # dashboard alone, real profile (domain 7): start the real hand/RealSense/policy from the card
 pixi run -e hw station-real-arm      # same with a simulated hand
 pixi run -e hw spike-orca            # reads hand joints, moves nothing; needs config/orca/right/calibration.yaml
-pixi run -e hw record-cams --name x  # in-scene human demo from all RealSense + OAK cameras (camera only; stop realsense_node first): raw_data/cams/<name>_<mon><day>/<cam>/ color/*.jpg + depth/*.png (uint16 mm, aligned to colour) + frames.csv + meta.json; pair cameras by t_capture_s
+pixi run -e hw record-cams --name x  # in-scene demo / ChArUco calibration clip (`--name calib`) from every OAK (`--cams d435,oak` adds RealSense; camera only; stop oak_node first). Use `--data-dir <repo>/raw_data/scene` (processing on branch `aina`). Ids are numbered in serial order (`oak` = 1844301041F9AC0F00, `oak_1` = 19443010914B9A2E00) so they name the same unit in every recording: <data-dir>/<name>_<mon><day>/<cam>/ color/*.jpg + depth/*.png (uint16 mm, aligned to colour) + frames.csv + meta.json; pair cameras by t_capture_s
+pixi run -e hw record-handeye         # hand-eye capture (domain 7, listens only, never commands the arm): marker on the flange, ENTER per still arm pose -> <name>_<mon><day>/poses.json (EE pose averaged over the capture, spread mm/deg, joint states from --joints-topic if published) + <cam>/color|depth/pNN_F.png (same OAK mode/intrinsics as record-cams, shared `open_oak`); d deletes the last pose, q finishes. Solver not written yet (branch aina)
 pixi run -e hw ros2 launch launch/robot.launch.py profile:=real calibrate:=true   # recalibrate the hand (fingers sweep full range)
 ```
 
