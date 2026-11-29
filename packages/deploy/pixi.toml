@@ -5,7 +5,7 @@
 #   pixi run test            # unit tests
 #   pixi run station         # dashboard only, start the simulated nodes from its Processes card
 #   pixi run mock            # whole station with simulated hand, arm and camera -> http://127.0.0.1:8000
-#   pixi run -e hw real      # ORCA hand + RealSense (the Franka controller runs on its own machine)
+#   pixi run -e hw real      # ORCA hand + both OAK cameras (the Franka controller runs on its own machine)
 #   pixi run -e hw station-real  # dashboard only, start the real hand/camera/policy from its Processes card
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
@@ -64,8 +64,8 @@ hw = { features = ["hw"], solve-group = "main" }
 test = "pytest -q tests ../common/tests"
 mock = { cmd = "ros2 launch launch/robot.launch.py profile:=mock", env = { ROS_DOMAIN_ID = "0" } }
 real = { cmd = "ros2 launch launch/robot.launch.py profile:=real", env = { ROS_DOMAIN_ID = "7" } }
-# real arm + RealSense with a simulated hand (before the ORCA hand is connected);
-# append camera:=mock to also simulate the camera, e.g. `pixi run -e hw real-arm camera:=mock`
+# real arm + both OAK cameras with a simulated hand (before the ORCA hand is connected);
+# append camera:=mock oak:=mock to also simulate the cameras, e.g. `pixi run -e hw real-arm camera:=mock`
 real-arm = { cmd = "ros2 launch launch/robot.launch.py profile:=real hand:=mock", env = { ROS_DOMAIN_ID = "7" } }
 # dashboard alone; it starts and stops the mock nodes itself (Processes card), so domain 0
 station = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "0" } }
@@ -74,7 +74,7 @@ spike-ping = { cmd = "python spike/ros_ping.py", env = { ROS_DOMAIN_ID = "7" } }
 spike-realsense = "python spike/realsense_check.py"
 spike-orca = "python spike/orca_check.py"
 
-# dashboard alone, real profile: start/stop the real hand, RealSense and policy node from its Processes card
+# dashboard alone, real profile: start/stop the real hand, both OAKs and policy node from its Processes card
 # (domain 7; the Franka controller still runs on the NUC). Only in the hw env, which has the drivers.
 [feature.hw.tasks]
 station-real = { cmd = "python -m deploy.station.server", env = { ROS_DOMAIN_ID = "7", IMITATE_STATION_PROFILE = "real" } }

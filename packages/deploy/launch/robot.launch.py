@@ -1,9 +1,9 @@
 """Starts the whole robot station with one command.
 
     ros2 launch launch/robot.launch.py profile:=mock     # simulated hand, arm and camera (dev machine)
-    ros2 launch launch/robot.launch.py profile:=real     # ORCA hand + RealSense; the Franka controller runs on its own machine
+    ros2 launch launch/robot.launch.py profile:=real     # ORCA hand + both OAKs; the Franka controller runs on its own machine
 Options: station:=false (no dashboard server), policy:=false, calibrate:=true (real hand, it moves),
-hand:=mock|real, camera:=mock|real (RealSense) and oak:=mock|real|off (second camera) override the profile
+hand:=mock|real, camera:=mock|real (main OAK) and oak:=mock|real|off (second OAK) override the profile
 (e.g. profile:=real hand:=mock tests the real arm and cameras without the ORCA hand; the arm is never mocked
 in the real profile).
 Run from packages/deploy/ (the pixi tasks do).
@@ -46,7 +46,7 @@ def generate_launch_description():
         DeclareLaunchArgument("station", default_value="true"),
         DeclareLaunchArgument("calibrate", default_value="false", description="real hand: calibrate on startup (moves)"),
         DeclareLaunchArgument("hand", default_value="", description="mock or real; default: the profile"),
-        DeclareLaunchArgument("camera", default_value="", description="RealSense: mock or real; default: the profile"),
-        DeclareLaunchArgument("oak", default_value="", description="OAK: mock, real or off; default: the profile"),
+        DeclareLaunchArgument("camera", default_value="", description="main camera (OAK): mock or real; default: the profile"),
+        DeclareLaunchArgument("oak", default_value="", description="second camera (OAK): mock, real or off; default: the profile"),
         OpaqueFunction(function=setup),
     ])

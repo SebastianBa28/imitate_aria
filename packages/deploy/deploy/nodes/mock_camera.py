@@ -1,7 +1,7 @@
 """Stands in for a camera: loops a video (mock.video) or draws a test pattern, plus a synthetic depth.
 
-    python -m deploy.nodes.mock_camera                             # the RealSense (CAMERA_* topics)
-    python -m deploy.nodes.mock_camera --ros-args -p camera:=oak   # the OAK (OAK_* topics, oak: size)
+    python -m deploy.nodes.mock_camera                             # the main camera (CAMERA_* topics)
+    python -m deploy.nodes.mock_camera --ros-args -p camera:=oak   # the second camera (OAK_* topics, oak: size)
 """
 import time
 
@@ -19,9 +19,9 @@ from imitate_common import contract
 # which camera -> (config section, colour, depth, info topic, frame, HFOV deg, label, circle colour RGB)
 CAMERAS = {
     "camera": ("camera", contract.CAMERA_COLOR, contract.CAMERA_DEPTH, contract.CAMERA_INFO,
-               "camera_color_optical_frame", 69.0, "mock camera", (230, 160, 30)),
+               "camera_color_optical_frame", 69.0, "mock main camera", (230, 160, 30)),
     "oak": ("oak", contract.OAK_COLOR, contract.OAK_DEPTH, contract.OAK_INFO,
-            "oak_color_optical_frame", 69.0, "mock OAK", (60, 170, 230)),
+            "oak_color_optical_frame", 69.0, "mock second camera", (60, 170, 230)),
 }
 
 
@@ -46,7 +46,7 @@ class MockCamera(Node):
         self.color_pub = self.create_publisher(Image, color_topic, SENSOR_QOS)
         self.depth_pub = self.create_publisher(Image, depth_topic, SENSOR_QOS)
         info_pub = self.create_publisher(CameraInfo, info_topic, LATCHED_QOS)
-        f = 0.5 * self.w / np.tan(np.deg2rad(hfov) / 2)  # D435 colour HFOV ~69 deg (OAK similar)
+        f = 0.5 * self.w / np.tan(np.deg2rad(hfov) / 2)  # about the OAK's (and the D435's) colour HFOV
         info_pub.publish(camera_info_msg(self.get_clock().now().to_msg(), self.frame_id,
                                          self.w, self.h, f, f, self.w / 2, self.h / 2))
         yy, xx = np.mgrid[0:self.h, 0:self.w]
