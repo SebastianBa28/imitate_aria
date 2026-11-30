@@ -40,7 +40,7 @@ import cv2
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from record_cams import REPO_ROOT, depth_to_color_size, discover, open_oak, out_dir  # noqa: E402
+from record_cams import OAK_IR_MA, REPO_ROOT, depth_to_color_size, discover, open_oak, out_dir  # noqa: E402
 
 POSE_DOC = {
     "index": "pose number NN in the file names (not reused after a delete)",
@@ -237,7 +237,7 @@ def main():
     ap.add_argument("--wait-still-s", type=float, default=15.0, help="give up a capture if not still by then")
     ap.add_argument("--dict", default="DICT_4X4_50", help="ArUco dictionary for the preview, or none")
     ap.add_argument("--fps", type=int, default=30)
-    ap.add_argument("--oak-ir-ma", type=int, default=0)
+    ap.add_argument("--oak-ir-ma", type=int, default=OAK_IR_MA, help=f"IR dot projector mA (default {OAK_IR_MA}, 0 = off)")
     ap.add_argument("--no-preview", action="store_true")
     ap.add_argument("--note", default="", help="free text for session.json: marker type and size, mounting...")
     args = ap.parse_args()

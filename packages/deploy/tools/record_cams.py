@@ -212,7 +212,12 @@ class RealSense(Camera):
             pass
 
 
-def open_oak(info, fps, ir_ma=0):
+# IR dot projector on by default: the active pattern gives the stereo texture on plain surfaces (table, box);
+# with it off the depth read 4-8 % too far on the table (calib_screen_nov29). Not visible in the colour image.
+OAK_IR_MA = 800
+
+
+def open_oak(info, fps, ir_ma=OAK_IR_MA):
     """Open one OAK in the recording mode: colour 1920x1080 (1080p ISP, autofocus locked at the calibrated lens
     position), stereo depth (400p monos) aligned to colour on the device at 960x540, colour + depth paired on the
     device. Returns (device, queue of synced groups "rgb"/"depth", meta dict, summary text). Shared with
@@ -366,7 +371,8 @@ def main():
     ap.add_argument("--fps", type=int, default=30)
     ap.add_argument("--stride", type=int, default=1, help="save every Nth frame (3 = 10 Hz, AINA's rate)")
     ap.add_argument("--jpeg-quality", type=int, default=95)
-    ap.add_argument("--oak-ir-ma", type=int, default=0, help="OAK-D Pro IR dot projector current (mA, 0 = off)")
+    ap.add_argument("--oak-ir-ma", type=int, default=OAK_IR_MA,
+                    help=f"OAK-D Pro IR dot projector current (mA, 0 = off, max 1200; default {OAK_IR_MA})")
     ap.add_argument("--note", default="", help="free text saved in session.json, e.g. camera placement")
     ap.add_argument("--preview", action="store_true", help="show small live colour windows")
     args = ap.parse_args()
