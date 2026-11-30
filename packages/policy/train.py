@@ -17,6 +17,7 @@ EPOCHS = 2000          # paper value
 BATCH = 32             # we can optimize it
 LR = 1e-4              # learning rate also we can optimize it
 device = "cuda" if torch.cuda.is_available() else "cpu"
+torch.set_float32_matmul_precision("high")   # TF32: much faster matmuls, nearly the same accuracy
 
 
 def to_torch(*arrays):
@@ -64,12 +65,12 @@ def main():
                config={"epochs": EPOCHS, "batch": BATCH, "lr": LR,
                        "val": sorted(VAL), "overfit": OVERFIT,
                        "train_samples": n, "val_samples": len(va_x)})
-    wandb.watch(model, log="all", log_freq=340)   # weight + gradient histograms, ~every 10 epochs
-
+    wandb.watch(model, log="gradients", log_freq=1700)       # ~every 50 epochs
+    
     for epoch in range(EPOCHS):
         model.train()                                    # training mode (dropout on)
         order = torch.randperm(n, device=device)         # shuffle every epoch
-        total = 0.0
+        total = torch.zeros((), device=device)
         for k in range(0, n, BATCH):
             idx = order[k:k + BATCH]
             x, o, y = tr_x[idx], tr_o[idx], tr_y[idx]
@@ -79,7 +80,8 @@ def main():
             opt.zero_grad()
             loss.backward()
             opt.step()
-            total += loss.item() * len(idx)
+            total += loss.detach() * len(idx)
+        total = total.item()
 
         model.eval()                                     # evaluation mode (dropout off)
         with torch.no_grad():                            # no corrections needed here
