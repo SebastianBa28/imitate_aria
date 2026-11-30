@@ -7,7 +7,7 @@ lift them to 3D with FoundationStereo depth from the front SLAM cameras).
 ## Requirements
 
 - Linux x86_64 with glibc 2.34+ (Ubuntu 22.04 / 24.04)
-- NVIDIA GPU + driver (tested on an RTX 4060 Ti, 8 GB)
+- NVIDIA GPU + driver (tested on an RTX 4060 Ti, 8 GB, and an RTX 5060; RTX 50-series cards need CUDA ≥ 12.8 builds, which `uv.lock` pins)
 - [uv](https://docs.astral.sh/uv/): `curl -LsSf https://astral.sh/uv/install.sh | sh`
 
 ## Setup (once)

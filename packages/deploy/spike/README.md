@@ -1,6 +1,9 @@
 # Milestone 0: check the robot Mac before building on it
 
-Run these on the Apple Silicon Mac, in order. Each prints `OK` or `FAIL`/`STOP` with the reason.
+> Written for the Apple Silicon Mac first planned as the station; the station is now an Ubuntu laptop
+> (`linux-64`). The checks are the same; skip the macOS-only notes.
+
+Run these on the station machine, in order. Each prints `OK` or `FAIL`/`STOP` with the reason.
 None of them moves the robot.
 
 ```bash

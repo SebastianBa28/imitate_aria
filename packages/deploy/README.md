@@ -1,7 +1,8 @@
 # Robot side: ROS 2 nodes, policy runner, deployment dashboard
 
 Separate environment from the rest of the repo: [pixi](https://pixi.sh) with ROS 2 Jazzy from RoboStack,
-for the Ubuntu dev box (`linux-64`) and the Apple Silicon Mac at the robot (`osx-arm64`).
+for the Ubuntu laptop that runs the robot station (`linux-64`, NVIDIA GPU for real-time vision); `osx-arm64` is still
+listed from the original plan to use an Apple Silicon Mac.
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash      # once
@@ -10,7 +11,7 @@ pixi run test                 # unit tests
 pixi run mock                 # simulated hand + arm + camera, demo policy, dashboard at http://127.0.0.1:8000
 pixi run -e hw real           # real ORCA hand + RealSense; start the Franka controller on its machine first
 ```
-First time on the robot Mac: run the checks in [spike/README.md](spike/README.md).
+First time on a new station machine: run the checks in [spike/README.md](spike/README.md).
 
 ## What runs
 

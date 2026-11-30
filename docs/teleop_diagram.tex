@@ -1,0 +1,236 @@
+% Aria-glasses teleop of the ORCA hand + Franka arm: data flow, methods and key equations.
+% Build: pdflatex teleop_diagram.tex   (standalone TikZ, no other files needed)
+% Source of truth: packages/data/aria_stream.py, deploy/nodes/aria_node.py, imitate_common/{retarget,hand_ik,
+% arm_retarget}.py, deploy/policies/aria_teleop.py, deploy/nodes/policy_node.py, config/station.yaml.
+\documentclass[tikz,border=12pt]{standalone}
+\usepackage{amsmath,amssymb,bm}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds,calc}
+
+% ---------- colours ----------
+\definecolor{cAria}{HTML}{E8F1FB}   \definecolor{cAriaD}{HTML}{2B6CB0}
+\definecolor{cHand}{HTML}{EAF7EE}   \definecolor{cHandD}{HTML}{2F855A}
+\definecolor{cArm}{HTML}{FDF0E6}    \definecolor{cArmD}{HTML}{C05621}
+\definecolor{cSafe}{HTML}{FDEBEC}   \definecolor{cSafeD}{HTML}{C53030}
+\definecolor{cRobot}{HTML}{EEEDF7}  \definecolor{cRobotD}{HTML}{553C9A}
+\definecolor{cKey}{HTML}{FFF3B0}    \definecolor{cKeyD}{HTML}{B7791F}
+\definecolor{cMeth}{HTML}{6B46C1}
+
+% ---------- helpers ----------
+% method / function names
+\newcommand{\meth}[1]{{\color{cMeth}\ttfamily\bfseries #1}}
+% file / topic names
+\newcommand{\code}[1]{{\ttfamily\small #1}}
+% key equation: highlighted box
+\newcommand{\keyeq}[1]{\par\smallskip\noindent\fcolorbox{cKeyD}{cKey}{\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{\centering$\displaystyle #1$}}\par\smallskip}
+% plain equation line
+\newcommand{\eq}[1]{\par\noindent{\centering$\displaystyle #1$\par}\smallskip}
+\newcommand{\R}{\mathbf{R}}
+\newcommand{\T}{\mathbf{T}}
+\newcommand{\p}{\mathbf{p}}
+\newcommand{\hatv}[1]{\widehat{#1}}
+\newcommand{\nrm}[1]{\frac{#1}{\lVert #1\rVert}}
+
+\tikzset{
+  box/.style={draw=#1D, fill=#1, rounded corners=4pt, line width=0.9pt, text width=7.2cm,
+              inner sep=6pt, align=left, font=\small},
+  title/.style={font=\bfseries\normalsize},
+  flow/.style={-{Latex[length=3mm]}, line width=1.4pt, draw=black!70},
+  fb/.style={-{Latex[length=2.5mm]}, line width=0.9pt, dashed, draw=black!55},
+  lbl/.style={font=\footnotesize\itshape, fill=white, inner sep=2pt, align=center},
+  lane/.style={draw=#1D, dashed, rounded corners=8pt, line width=0.8pt, inner sep=10pt},
+  lanelabel/.style={font=\bfseries\large, text=#1D, anchor=south west},
+}
+
+\begin{document}
+\begin{tikzpicture}[node distance=1.2cm and 1.5cm]
+
+% =====================================================================  TITLE
+
+% =====================================================================  1. GLASSES
+\node[box=cAria, anchor=north west] (glasses) at (0, 7.6) {
+  \textbf{\large 1. Aria Gen2 glasses} \hfill \code{uv env}\\[2pt]
+  \code{packages/data/aria\_stream.py}\\
+  \meth{Forwarder.on\_hand\_pose}, \meth{on\_vio\_high\_frequency}\\[4pt]
+  Streaming profile \code{profile9} over USB:
+  \begin{itemize}\itemsep1pt
+    \item on-device \textbf{hand tracking}, 30\,Hz:\\ 21 landmarks $\p_i^{\text{dev}}\in\mathbb{R}^3$ (m), device frame
+    \item \textbf{VIO head pose} ($\sim$800\,Hz): $\T_{\text{odom},\text{dev}}$\\ gravity-aligned, $Z$ up, fixed per session
+  \end{itemize}
+  \meth{head\_pose\_at}$(t)$: VIO sample nearest the hand timestamp ($|\Delta t|<0.1$\,s, else none).\\[4pt]
+  One JSON datagram per result $\to$ UDP \code{127.0.0.1:5815}:\\
+  \code{\{t, right[21][3], confidence, T\_odom\_device[16], vio\_dt\}}
+};
+
+% =====================================================================  2. ARIA NODE
+\node[box=cAria, below=0.9cm of glasses] (arianode) {
+  \textbf{\large 2. ROS bridge} \hfill \code{pixi env}\\[2pt]
+  \code{deploy/nodes/aria\_node.py} (\code{source:=udp|mock})\\
+  \meth{parse\_datagram}\\[4pt]
+  Remove head motion:
+  \keyeq{\p_i = \T_{\text{odom},\text{dev}}\;\p_i^{\text{dev}},\quad i=0..20}
+  publishes \code{/aria/hand/right/landmarks} (\code{PoseArray}, 21 poses)\\
+  frame \code{aria\_odometry} with a head pose, else \code{aria\_device} (fingers only, arm holds); empty = not tracked.
+};
+
+% =====================================================================  3. SHARED: WRIST FRAME
+\node[box=cAria, right=1.3cm of glasses.north east, anchor=north west, yshift=-3.4cm] (wf) {
+  \textbf{\large 3. Operator palm frame} \hfill shared\\[2pt]
+  \code{policy\_node -p teleop:=true} $\to$ \meth{AriaTeleopPolicy.act}\\
+  hold if untracked or age $>$ \code{hold\_s}=0.3\,s\\[4pt]
+  \meth{transforms.wrist\_frame}$(\p_5,\p_8,\p_{17})$:
+  \eq{\mathbf{z}=\nrm{\tfrac12(\p_8+\p_{17})-\p_5}}
+  \eq{\mathbf{x}=\nrm{\mathbf{v}-(\mathbf{v}\!\cdot\!\mathbf{z})\,\mathbf{z}},\quad \mathbf{v}=\p_{17}-\p_8,\quad \mathbf{y}=\mathbf{z}\times\mathbf{x}}
+  \eq{\R_{\text{odom},\text{wf}}=[\mathbf{x}\;\mathbf{y}\;\mathbf{z}]}
+  Same construction on the ORCA model gives the constant offset $\R_{\text{palm},\text{wf}}$ (exact for an ORCA-shaped hand):
+  \keyeq{\R=\R_{\text{palm},\text{wf}}\,\R_{\text{odom},\text{wf}}^{\top}}
+  $\R$ rotates operator vectors into the \textbf{ORCA palm frame}\\ ($+z$ fingers, $+x$ index$\to$pinky, $+y$ out of palm).
+};
+
+% =====================================================================  HAND LANE (top)
+\node[box=cHand, right=1.3cm of wf.north east, anchor=north west, yshift=6.0cm] (h1) {
+  \textbf{\large 4a. Fingertip targets}\\[2pt]
+  \meth{Retargeter.\_\_call\_\_} \hfill \code{retarget.py}\\[4pt]
+  Finger length = bone path (bending-invariant), EMA $\alpha=0.05$, no calibration pose:
+  \eq{\ell_f=\textstyle\sum_j\lVert\p_{j+1}-\p_j\rVert,\quad \hatv{\ell}_f\leftarrow(1-\alpha)\hatv{\ell}_f+\alpha\,\ell_f}
+  \eq{s_f=L_f^{\text{ORCA}}/\hatv{\ell}_f,\qquad s_{\text{palm}}=\frac{\lVert\mathbf{k}^{\text{ORCA}}_{\text{middle}}\rVert}{\lVert\p_{11}-\p_5\rVert}}
+  Index..pinky: tip relative to its knuckle, placed on the ORCA knuckle:
+  \keyeq{\mathbf{t}_f=\mathbf{k}^{\text{ORCA}}_f+s_f\,\R\,(\p_{\text{tip},f}-\p_{\text{mcp},f})}
+  Thumb (no CMC landmark): MCP by whole-hand scale
+  \eq{\mathbf{t}_{\text{th}}=s_{\text{palm}}\R(\p_6-\p_5)+s_{\text{th}}\R(\p_0-\p_6)}
+  Smoothing ($\beta$=\code{aria.smoothing}=0.3):
+  \eq{\mathbf{t}\leftarrow\beta\,\mathbf{t}_{\text{prev}}+(1-\beta)\,\mathbf{t}}
+};
+
+\node[box=cHand, right=of h1.north east, anchor=north west] (h2) {
+  \textbf{\large 4b. Thumb IP (direct)}\\[2pt]
+  \meth{Retargeter.thumb\_ip}$(\mathbf{q}_{\text{prev}})$\\
+  \code{aria.thumb\_ip\_direct}\\[4pt]
+  IK alone bent the thumb base, never the ORCA IP, so the angle is copied:
+  \eq{\mathbf{a}=\R(\p_7-\p_6),\quad \mathbf{b}=\R(\p_0-\p_7)}
+  \keyeq{\theta_{\text{IP}}=\operatorname{sgn}\!\big((\mathbf{a}\times\mathbf{b})\cdot\bm{\kappa}\big)\arccos\frac{\mathbf{a}\cdot\mathbf{b}}{\lVert\mathbf{a}\rVert\lVert\mathbf{b}\rVert}}
+  $\bm{\kappa}$: ORCA \code{thumb\_dip} axis at the last pose (hyperextension $<0$).\\[3pt]
+  Locked in the IK:
+  \eq{q_{\text{thumb\_dip}}=g\,\theta_{\text{IP}},\quad g=\text{\code{thumb\_ip\_gain}}=1}
+};
+
+\node[box=cHand, right=of h2.north east, anchor=north west] (h3) {
+  \textbf{\large 4c. Fingertip IK}\\[2pt]
+  \meth{HandIK.solve} \hfill \code{hand\_ik.py}\\
+  per finger, Levenberg--Marquardt, FK from the ORCA URDF\\[4pt]
+  \keyeq{\min_{\mathbf{q}_f\in[\mathbf{q}^-,\mathbf{q}^+]}\,\lVert\mathbf{t}_f-\mathrm{FK}_f(\mathbf{q}_f)\rVert^2+\lVert\mathbf{q}_f-\mathbf{q}_f^{\text{prev}}\rVert^2_{\mathbf{W}}}
+  Step ($\mathbf{e}=\mathbf{t}_f-\mathrm{FK}_f$, $\mathbf{J}=\partial\mathrm{FK}_f/\partial\mathbf{q}$):
+  \keyeq{\Delta\mathbf{q}=(\mathbf{J}^{\top}\mathbf{J}+\lambda\mathbf{I}+\mathbf{W})^{-1}\big(\mathbf{J}^{\top}\mathbf{e}+\mathbf{W}(\mathbf{q}^{\text{prev}}-\mathbf{q})\big)}
+  \eq{\mathbf{q}\leftarrow\operatorname{clip}(\mathbf{q}+\Delta\mathbf{q},\,\mathbf{q}^-,\mathbf{q}^+),\ \lVert\Delta\mathbf{q}\rVert_\infty\le0.3}
+  $\lambda=10^{-6}$; $\mathbf{W}$: abd $10^{-4}$, flex $10^{-6}$ (stops abduction flipping limit to limit); warm start = last solution; restart from 3 seeds if error $>1$\,cm.\\
+  Wrist joint not solved: $q_{\text{wrist}}=w$ from 5c.\\[3pt]
+  Out: $\mathbf{q}_{\text{hand}}\in\mathbb{R}^{17}$ (rad)
+};
+
+% =====================================================================  ARM LANE (bottom)
+\node[box=cArm, right=1.3cm of wf.north east, anchor=north west, yshift=-8.6cm] (a1) {
+  \textbf{\large 5a. Palm pose \& clutch at Start}\\[2pt]
+  \meth{palm\_pose}, \meth{Clutch.start} \hfill \code{arm\_retarget.py}\\
+  \code{aria.arm: off|position|pose}\\[4pt]
+  \eq{\T_{\text{odom},\text{palm}}=\begin{bmatrix}\R_{\text{odom},\text{wf}}\R_{\text{palm},\text{wf}}^{\top} & \p_5\\ \mathbf{0} & 1\end{bmatrix}}
+  At Start store $\T^0_{\text{odom},\text{palm}}$, flange $\T^0_{\text{world},\text{flange}}$, ORCA wrist $w_0$.\\
+  Heading: robot $+x$ = horizontal finger direction $\mathbf{f}=\R^0_{\text{odom,palm}}\mathbf{e}_z$:
+  \keyeq{\R_{wo}=\mathrm{Rot}_z\!\big(\psi-\operatorname{atan2}(f_y,f_x)\big)}
+  \eq{\T^0_{\text{world},\text{palm}}=\T^0_{\text{world},\text{flange}}\,\T_{\text{flange},\text{palm}}(w_0)}
+  Refused without a tracked hand in \code{aria\_odometry}.
+};
+
+\node[box=cArm, right=of a1.north east, anchor=north west] (a2) {
+  \textbf{\large 5b. Relative motion}\\[2pt]
+  \meth{Clutch.target}\\[4pt]
+  Translation (scale $\sigma$=\code{arm\_scale}=0.5):
+  \keyeq{\Delta\p=\sigma\,\R_{wo}\big(\p_{\text{palm}}-\p^0_{\text{palm}}\big)}
+  Rotation since Start, in world directions:
+  \keyeq{\Delta\R=\R_{wo}\,\R'_{\text{odom,palm}}\,{\R^{0}_{\text{odom,palm}}}^{\!\top}\R_{wo}^{\top}}
+  \eq{\R_{\text{world,palm}}=\Delta\R\;\R^0_{\text{world,palm}}\;\mathrm{Rot}(\mathbf{a},\beta)}
+  ($\R'$ = operator rotation with the wrist bend $\beta$ removed, see 5c; without the wrist split $\R'=\R$, $\beta=0$.)
+};
+
+\node[box=cArm, right=of a2.north east, anchor=north west] (a3) {
+  \textbf{\large 5c. Wrist split \& flange target}\\[2pt]
+  \meth{twist\_angle}, \meth{OrcaWrist}, \meth{flange\_to\_palm}\\
+  \code{aria.wrist: orca}\\[4pt]
+  Bend in the operator's own palm frame, about the ORCA wrist axis $\mathbf{a}$ (palm $-x$), swing--twist with $\mathbf{D}\!\leftrightarrow\!(\mathbf{q}_v,q_w)$:
+  \eq{\mathbf{D}={\R^0_{\text{odom,palm}}}^{\!\top}\R_{\text{odom,palm}}}
+  \keyeq{\beta=2\operatorname{atan2}(\mathbf{q}_v\!\cdot\!\mathbf{a},\,q_w)}
+  \keyeq{w=\operatorname{clip}(w_0+\beta,\,-65^\circ,\,35^\circ)\;\to\;\text{ORCA wrist}}
+  \eq{\R'_{\text{odom,palm}}=\R^0_{\text{odom,palm}}\,\mathbf{D}\,\mathrm{Rot}(\mathbf{a},-\beta)}
+  Hand mount (8\,mm plate, $45^\circ$ about the flange axis, palm origin 158.3\,mm out at $w=0$):
+  \eq{\T_{\text{flange,palm}}(w)=\T_{\text{flange,mount}}\,\T_{\text{mount,palm}}(w)}
+  \keyeq{\T_{\text{world,flange}}=\T_{\text{world,palm}}\;\T_{\text{flange,palm}}(w)^{-1}}
+  \eq{\T_{\text{world,palm}}=\begin{bmatrix}\R_{\text{world,palm}} & \p^0_{\text{world,palm}}+\Delta\p\\ \mathbf{0}&1\end{bmatrix}}
+  \code{position} mode: $\p_{\text{fl}}=\p^0_{\text{fl}}+\Delta\p$, $\R_{\text{fl}}=\R^0_{\text{fl}}$.
+};
+
+% =====================================================================  6. SAFETY
+\node[box=cSafe, right=1.3cm of h3.north east, anchor=north west, yshift=-6.4cm] (safe) {
+  \textbf{\large 6. Safety layer} \hfill \code{policy\_node}\\[2pt]
+  the only node that commands the robot; \code{preview} $\to$ \code{/policy/action\_*} only, \code{live} also to the robot\\[4pt]
+  \textbf{Hand}: ROM clamp only (speed unlimited by choice)
+  \eq{\mathbf{q}_{\text{cmd}}=\operatorname{clip}(\mathbf{q}_{\text{hand}},\mathbf{q}^-,\mathbf{q}^+)}
+  \textbf{Arm}: workspace box, then step limit\\ (1\,cm, $3^\circ$ per tick, \meth{step\_pose}):
+  \eq{\tilde{\p}=\operatorname{clip}(\p_{\text{fl}},\,\p_{\text{ws}}^-,\,\p_{\text{ws}}^+)}
+  Live: never more than $d_{\max}$=\code{max\_lead\_m}=2\,cm ahead of the \emph{measured} flange $\p_m$ (no wind-up):
+  \keyeq{\p_{\text{cmd}}=\p_m+\min\!\Big(1,\frac{d_{\max}}{\lVert\tilde{\p}-\p_m\rVert}\Big)(\tilde{\p}-\p_m)}
+  Faults: stale hand/arm state, exception $\to$ \code{fault}; lost tracking $\to$ hold. Esc = E-stop.
+};
+
+% =====================================================================  7. ROBOT
+\node[box=cRobot, right=1.3cm of safe.north east, anchor=north west, yshift=4.4cm] (orca) {
+  \textbf{\large 7a. ORCA v2 right hand}\\[2pt]
+  \code{/right/hand/command} (17 joints, rad)\\
+  $\to$ \code{hand\_node} $\to$ orca\_core, Feetech motors in\\ \code{current\_based\_position}; state read at 100\,Hz on\\ \code{/right/hand/joint\_states}
+};
+\node[box=cRobot, below=6.2cm of orca] (franka) {
+  \textbf{\large 7b. Franka Panda}\\[2pt]
+  \code{/right/arm/end\_effector\_pose\_cmd}\\ (\code{PoseStamped}, frame \code{world}, flange \code{right\_link8})\\
+  $\to$ multipanda\_ros2 controller on the NUC\\ (Humble, CycloneDDS, domain 7); pose back at 30\,Hz on \code{/right/arm/end\_effector\_pose}
+};
+
+% =====================================================================  LANES
+\begin{scope}[on background layer]
+  \node[lane=cHand, fit=(h1)(h2)(h3)] (handlane) {};
+  \node[lane=cArm, fit=(a1)(a2)(a3)] (armlane) {};
+\end{scope}
+\node[lanelabel=cHand] at ($(handlane.north west)+(0,0.05)$) {Hand: ORCA takes the fingers (\code{retarget.py} + \code{hand\_ik.py})};
+\node[lanelabel=cArm]  at ($(armlane.north west)+(0,0.05)$) {Arm: Franka takes the wrist pose (\code{arm\_retarget.Clutch}), runs before the hand IK};
+
+% =====================================================================  ARROWS (data)
+\draw[flow] (glasses) -- node[lbl, right] {UDP JSON\\30\,Hz} (arianode);
+\draw[flow] (arianode.east) -- ++(0.55,0) |- node[lbl, pos=0.8, above] {$\p_{0..20}$} (wf.west);
+\draw[flow] (wf.north) |- node[lbl, pos=0.75, above] {$\R$, $\p_i$} (h1.west);
+\draw[flow] (wf.south) |- node[lbl, pos=0.75, below] {$\R_{\text{odom,wf}}$, $\p_5$} (a1.west);
+\draw[flow] (h1.east) -- node[lbl, above] {$\R$} (h2.west);
+\draw[flow] (h2.east) -- node[lbl, above] {$\mathbf{t}_f$, $\theta_{\text{IP}}$} (h3.west);
+\draw[flow] (a1.east) -- node[lbl, above] {$\R_{wo}$, $\T^0$} (a2.west);
+\draw[flow] (a2.east) -- node[lbl, above] {$\Delta\p$, $\Delta\R$} (a3.west);
+\draw[flow, draw=cArmD] (a3.north) -- node[lbl, right, pos=0.45] {ORCA wrist $w$} (a3.north |- h3.south);
+\draw[flow] (h3.east) -- ++(0.55,0) |- node[lbl, pos=0.25, right] {$\mathbf{q}_{\text{hand}}$} ($(safe.west)+(0,1.5)$);
+\draw[flow] (a3.east) -- ++(0.55,0) |- node[lbl, pos=0.25, right] {$\p_{\text{fl}}$, $\mathbf{q}_{\text{fl}}$} ($(safe.west)+(0,-1.5)$);
+\draw[flow, draw=cSafeD] ($(safe.east)+(0,1.5)$) -- ++(0.55,0) |- node[lbl, pos=0.75, above] {Live} (orca.west);
+\draw[flow, draw=cSafeD] ($(safe.east)+(0,-1.5)$) -- ++(0.55,0) |- node[lbl, pos=0.75, below] {Live} (franka.west);
+
+% =====================================================================  ARROWS (feedback)
+\coordinate (fbtop) at ($(handlane.north)+(0,1.0)$);
+\coordinate (fbbot) at ($(armlane.south)+(0,-0.9)$);
+\draw[fb] (orca.north) -- (orca.north |- fbtop) -- node[lbl, pos=0.5, above] {measured $\mathbf{q}_{\text{hand}}$ (\code{/right/hand/joint\_states}): IK warm start and $w_0$ at Start, stale check} (h3.north |- fbtop) -- (h3.north);
+\draw[fb] (franka.south) -- (franka.south |- fbbot) -- node[lbl, pos=0.5, below] {measured flange pose (\code{/right/arm/end\_effector\_pose}): $\T^0_{\text{world,flange}}$ at Start, $\p_m$ for max-lead, workspace check} (a1.south |- fbbot) -- (a1.south);
+
+% =====================================================================  TITLE + LEGEND (above everything)
+\path (current bounding box.north west) ++(0,0.4) node[anchor=south west, text width=48cm, align=left] (legend)
+  {\normalsize \meth{purple} = method/class \quad
+   \fcolorbox{cKeyD}{cKey}{key equation} \quad
+   solid arrows = data per tick (30\,Hz) \quad dashed = feedback from the robot \quad
+   $\T_{a b}$ maps frame-$b$ points into frame $a$ \quad
+   landmarks: 0--4 tips (thumb..pinky), 5 wrist, 6--7 thumb MCP/IP, 8/11/14/17 knuckles (MCP)};
+\node[font=\bfseries\LARGE, anchor=south west] at (legend.north west)
+  {Teleop pipeline: Aria Gen2 hand tracking $\;\rightarrow\;$ ORCA v2 hand + Franka Panda \quad {\normalsize\mdseries(branch \code{tele-op}, 2026-11-30)}};
+
+\end{tikzpicture}
+\end{document}
