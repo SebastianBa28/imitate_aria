@@ -3,12 +3,14 @@
 
     uv run python packages/data/aria_stream.py            # glasses on USB, paired (uv run aria_gen2 auth pair)
     uv run python packages/data/aria_stream.py --print    # also print the rate and the right hand's confidence
+    uv run python packages/data/aria_stream.py --normals  # print the wrist/palm normal angles 5x a second (see below)
 
 The Aria SDK lives in this uv env, ROS in the pixi env (packages/deploy), so this script only reads the glasses
 and sends each hand-tracking result as one JSON datagram to 127.0.0.1:<port> (station.yaml aria.udp_port),
 where deploy/nodes/aria_node.py (source:=udp) publishes it on ROS:
     {"t": <device time s>, "right": [[x, y, z] * 21] | null, "confidence": <float> | null,
-     "T_odom_device": [16 floats, row-major 4x4] | null, "vio_dt": <s> | null}
+     "T_odom_device": [16 floats, row-major 4x4] | null, "vio_dt": <s> | null,
+     "wrist_normal": [x, y, z] | null, "palm_normal": [x, y, z] | null}
 Landmarks in metres in the glasses' device frame, Aria layout (0-4 tips, 5 wrist, ..., 20 palm centre).
 T_odom_device: the glasses' pose in their VIO odometry frame (gravity-aligned, Z up, fixed for the session) from
 the VIO sample closest in time (vio_dt = VIO time - hand time); aria_node uses it to put the landmarks in that
@@ -17,6 +19,13 @@ frame, so moving the head does not move the arm in teleop.
 Uses streaming profile profile9: hand tracking at 30 Hz (the SDK's default mp_streaming_demo gives 10 Hz).
 Follows the SDK's own sample, aria/gen2_samples/device_streaming.py in the uv env (start_streaming before the
 receiver, aria.stream_receiver.StreamReceiver); landmark order checked against projectaria_tools HandLandmark.
+--normals: does the tracker's wrist normal follow the forearm? (The SDK gives a wrist and a palm normal per hand,
+undocumented how the wrist one is derived.) Prints, for the right hand:
+    bend   signed angle from the wrist normal to the palm normal about the knuckle line (index->pinky MCP), deg
+    raw    plain angle between the two normals, deg
+    palm~lm  angle between the SDK palm normal and the palm normal from landmarks 5/8/17 (sanity: ~0 or ~180)
+Rest the forearm on the table and bend the wrist: if `bend` swings with it, the wrist normal is forearm-side.
+Angles between vectors do not depend on the frame, so this works without a head pose.
 Ctrl+C stops streaming and disconnects.
 """
 import argparse
@@ -42,6 +51,44 @@ def landmarks(side):
     return [[float(p[0]), float(p[1]), float(p[2])] for p in pts]
 
 
+def normals(side):
+    """(wrist_normal, palm_normal) of one hand in the device frame as lists, or (None, None)."""
+    n = None if side is None else getattr(side, "wrist_and_palm_normal_device", None)
+    if n is None:
+        return None, None
+    vec = lambda v: None if v is None else [float(v[0]), float(v[1]), float(v[2])]
+    return vec(getattr(n, "wrist_normal_device", None)), vec(getattr(n, "palm_normal_device", None))
+
+
+def normal_angles(lm, wrist_n, palm_n):
+    """(bend, raw, palm_vs_landmarks) in degrees, see the module docstring; None where not computable."""
+    import numpy as np
+    if wrist_n is None or palm_n is None:
+        return None, None, None
+    w, p = np.asarray(wrist_n, float), np.asarray(palm_n, float)
+    if np.linalg.norm(w) < 1e-9 or np.linalg.norm(p) < 1e-9:
+        return None, None, None
+    w, p = w / np.linalg.norm(w), p / np.linalg.norm(p)
+    raw = float(np.degrees(np.arccos(np.clip(w @ p, -1.0, 1.0))))
+    if lm is None:
+        return None, raw, None
+    L = np.asarray(lm, float)
+    a = L[17] - L[8]                                   # knuckle line, index -> pinky (the ORCA wrist axis up to sign)
+    z = (L[8] + L[17]) / 2 - L[5]                      # wrist -> knuckles
+    if np.linalg.norm(a) < 1e-6 or np.linalg.norm(z) < 1e-6:
+        return None, raw, None
+    a = a / np.linalg.norm(a)
+    wp, pp = w - (w @ a) * a, p - (p @ a) * a          # project onto the plane perpendicular to the knuckle line
+    bend = None
+    if np.linalg.norm(wp) > 1e-3 and np.linalg.norm(pp) > 1e-3:
+        bend = float(np.degrees(np.arctan2(np.cross(wp, pp) @ a, wp @ pp)))
+    x = a                                              # landmark palm frame, as transforms.wrist_frame
+    zz = z - (z @ x) * x
+    y = np.cross(zz / np.linalg.norm(zz), x)           # out of the palm for a right hand
+    palm_lm = float(np.degrees(np.arccos(np.clip(y @ p, -1.0, 1.0))))
+    return bend, raw, palm_lm
+
+
 def seconds(ts):
     """tracking_timestamp may be a datetime.timedelta or a number of microseconds/nanoseconds."""
     if ts is None:
@@ -55,10 +102,11 @@ class Forwarder:
     VIO_KEEP = 2000   # recent head poses kept for matching (~2.5 s of 800 Hz VIO)
     VIO_MAX_DT = 0.1  # no head pose sent when the closest VIO sample is further than this from the hand result
 
-    def __init__(self, port, verbose):
+    def __init__(self, port, verbose, show_normals=False):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.addr = ("127.0.0.1", port)
-        self.verbose = verbose
+        self.verbose, self.show_normals = verbose, show_normals
+        self.last_normals = None   # (landmarks, wrist_normal, palm_normal) of the latest right-hand result
         self.count, self.tracked, self.last_conf = 0, 0, None
         self.vio = collections.deque(maxlen=self.VIO_KEEP)   # (device time s, row-major 4x4 list)
         self.vio_count, self.gravity = 0, None
@@ -108,13 +156,15 @@ class Forwarder:
         conf = None if right is None else getattr(right, "confidence", None)
         t = seconds(getattr(hand_pose_data, "tracking_timestamp", None))
         T, dt = self.head_pose_at(t)
+        wn, pn = normals(right)
         msg = {"t": t, "right": lm, "confidence": None if conf is None else float(conf),
-               "T_odom_device": T, "vio_dt": dt}
+               "T_odom_device": T, "vio_dt": dt, "wrist_normal": wn, "palm_normal": pn}
         self.sock.sendto(json.dumps(msg).encode(), self.addr)
         with self.lock:
             self.count += 1
             self.tracked += lm is not None
             self.last_conf = msg["confidence"]
+            self.last_normals = (lm, wn, pn) if right is not None else None
 
     def report(self):
         with self.lock:
@@ -129,6 +179,8 @@ def main():
     ap.add_argument("--profile", default=PROFILE, help=f"streaming profile (default {PROFILE}: 30 Hz hand tracking)")
     ap.add_argument("--serial", default=None, help="glasses serial, if several are connected")
     ap.add_argument("--print", dest="verbose", action="store_true", help="print rate and tracking once a second")
+    ap.add_argument("--normals", action="store_true",
+                    help="print the right hand's wrist/palm normal angles 5x a second (does the wrist normal follow the forearm?)")
     args = ap.parse_args()
 
     try:
@@ -138,7 +190,7 @@ def main():
 
     import aria.stream_receiver as receiver
 
-    fwd = Forwarder(args.port, args.verbose)
+    fwd = Forwarder(args.port, args.verbose, args.normals)
 
     # Same order as the SDK sample (aria/gen2_samples/device_streaming.py): start streaming on the glasses FIRST.
     # start_streaming() generates the TLS certificates (~/.aria/streaming-certs) that the receiving server
@@ -164,8 +216,23 @@ def main():
     stream.register_vio_callback(fwd.on_vio)
     stream.start_server()
     try:
+        tick = 0
         while True:
-            time.sleep(1.0)
+            time.sleep(0.2)
+            tick += 1
+            if args.normals:
+                with fwd.lock:
+                    last = fwd.last_normals
+                if last is None:
+                    print("normals: right hand not tracked", flush=True)
+                else:
+                    lm, wn, pn = last
+                    bend, raw, palm_lm = normal_angles(lm, wn, pn)
+                    f = lambda v: "  n/a" if v is None else f"{v:+6.1f}"
+                    print(f"normals: bend {f(bend)} deg   raw {f(raw)} deg   palm~lm {f(palm_lm)} deg"
+                          + ("   (no normals in this result)" if wn is None or pn is None else ""), flush=True)
+            if tick % 5:
+                continue
             n, k, c, v, g = fwd.report()
             if args.verbose or n == 0:
                 print(f"hand tracking {n} Hz, right hand in {k} of them, confidence {c}; head pose (VIO) {v} Hz, "
