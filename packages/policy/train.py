@@ -86,8 +86,7 @@ def main():
             val = ((model(va_x, va_o) - va_y) ** 2).mean().item()
         if val < best:
             best = val
-            torch.save(model.state_dict(), OUT / "policy_best.pt")
-
+            torch.save(model.state_dict(), OUT / "policy_5_27_episodes.pt")
         train_cm = 100 * np.sqrt(total / n)
         val_cm = 100 * np.sqrt(val)
         wandb.log({"train_cm": train_cm, "val_cm": val_cm,

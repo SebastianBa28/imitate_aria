@@ -4,7 +4,7 @@ import torch.nn as nn
 T_IN, T_OUT = 10, 30
 C = 64                 # VN channels per point (our choice)
 D = C * 3              # token size: 64 vectors x 3 coordinates = 192
-N_HAND = 8
+N_HAND = 5
 
 
 class VNLinear(nn.Module):

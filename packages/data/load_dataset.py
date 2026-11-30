@@ -14,6 +14,7 @@ CUBE = slice(0, 250)     # "rubiks cube": points 0 to 249
 TRAY = slice(250, 700)   # "laptop" (our tray): points 250 to 699
 MAX_GAP = 5   # gaps shorter than this many frames get filled
 N_HAND = 8
+N_USED = 5  
 
 
 
@@ -45,7 +46,7 @@ def prepare_arrays(table: pa.Table):
     ep = col(table, "episode_index").astype(int)       # (637,)
     frame = col(table, "frame_index").astype(int)      # (637,)
 
-    tips = col(table, "observation.state").reshape(-1, N_HAND, 3)
+    tips = col(table, "observation.state").reshape(-1, N_HAND, 3)[:, :N_USED]
     tips_ok = col(table, "observation.state_valid") > 0.5       # True/False
 
     obj = col(table, "observation.object_points")               # (637, 700, 3)

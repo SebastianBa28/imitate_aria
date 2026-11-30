@@ -9,10 +9,10 @@ from dataset import load_aligned, make_samples
 from model import Policy
 
 OUT = Path(__file__).parent / "policies"
-MODEL = "policy_best.pt"     # which trained policy to load
+MODEL = "policy_5pts.pt"
+N_HAND = 5
 VAL = [25, 26]               # episodes never trained on
 EP = 25                      # the one to animate
-N_HAND = 8
 
 tips, obj, target, ep = make_samples(load_aligned())
 
