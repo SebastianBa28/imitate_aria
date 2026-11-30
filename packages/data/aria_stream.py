@@ -22,7 +22,8 @@ receiver, aria.stream_receiver.StreamReceiver); landmark order checked against p
 --normals: does the tracker's wrist normal follow the forearm? (The SDK gives a wrist and a palm normal per hand,
 undocumented how the wrist one is derived.) Prints, for the right hand:
     bend   signed angle from the wrist normal to the palm normal about the knuckle line (index->pinky MCP), deg
-    raw    plain angle between the two normals, deg
+    raw    plain angle between the two normals, deg (bend, raw and palm~lm are all relative: if the wrist normal
+           is rigidly tied to the palm they stay constant however the hand moves; that is the "palm-based" result)
     palm~lm  angle between the SDK palm normal and the palm normal from landmarks 5/8/17 (sanity: ~0 or ~180)
 Rest the forearm on the table and bend the wrist: if `bend` swings with it, the wrist normal is forearm-side.
 Angles between vectors do not depend on the frame, so this works without a head pose.
@@ -107,6 +108,8 @@ class Forwarder:
         self.addr = ("127.0.0.1", port)
         self.verbose, self.show_normals = verbose, show_normals
         self.last_normals = None   # (landmarks, wrist_normal, palm_normal) of the latest right-hand result
+        self.last_normals_time = None   # time.monotonic() when it arrived
+        self.normals_count = 0          # right-hand results since the last --normals print
         self.count, self.tracked, self.last_conf = 0, 0, None
         self.vio = collections.deque(maxlen=self.VIO_KEEP)   # (device time s, row-major 4x4 list)
         self.vio_count, self.gravity = 0, None
@@ -165,6 +168,8 @@ class Forwarder:
             self.tracked += lm is not None
             self.last_conf = msg["confidence"]
             self.last_normals = (lm, wn, pn) if right is not None else None
+            self.last_normals_time = time.monotonic()
+            self.normals_count += right is not None
 
     def report(self):
         with self.lock:
@@ -222,14 +227,20 @@ def main():
             tick += 1
             if args.normals:
                 with fwd.lock:
-                    last = fwd.last_normals
+                    last, t_last, fresh = fwd.last_normals, fwd.last_normals_time, fwd.normals_count
+                    fwd.normals_count = 0
+                age = "never" if t_last is None else f"{(time.monotonic() - t_last) * 1e3:4.0f} ms"
                 if last is None:
-                    print("normals: right hand not tracked", flush=True)
+                    print(f"normals: right hand not tracked   (last result {age} ago)", flush=True)
                 else:
                     lm, wn, pn = last
                     bend, raw, palm_lm = normal_angles(lm, wn, pn)
                     f = lambda v: "  n/a" if v is None else f"{v:+6.1f}"
-                    print(f"normals: bend {f(bend)} deg   raw {f(raw)} deg   palm~lm {f(palm_lm)} deg"
+                    v3 = lambda v: "n/a" if v is None else "[" + " ".join(f"{x:+.2f}" for x in v) + "]"
+                    # absolute values (device frame) to see that data is live: they change whenever the hand moves
+                    print(f"normals: bend {f(bend)}  raw {f(raw)}  palm~lm {f(palm_lm)} deg | "
+                          f"wrist_n {v3(wn)} palm_n {v3(pn)} wrist_pos {v3(lm[5] if lm else None)} | "
+                          f"{fresh} new, last {age} ago"
                           + ("   (no normals in this result)" if wn is None or pn is None else ""), flush=True)
             if tick % 5:
                 continue
