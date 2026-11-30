@@ -44,7 +44,7 @@
           <p class="hint">Processes started here stop when the station stops. "External" means the topic is already
             published by a process started elsewhere (e.g. <code>pixi run mock</code>); stop it there first.
             The profile is chosen when the station starts: <code>pixi run station</code> (simulated) or
-            <code>pixi run -e hw station-real</code> (real hand + RealSense; the arm controller runs on the NUC).</p>
+            <code>pixi run -e hw station-real</code> (real hand + both OAK cameras; the arm controller runs on the NUC).</p>
         </div>
         <div class="proc-log">
           <h3 id="proc-log-h">Log</h3>
@@ -104,8 +104,8 @@
       <div class="card-head">
         <h2 id="camera-h">Cameras</h2>
         <div class="segmented small" role="group" aria-label="Which camera" id="cam-which">
-          <button data-cam-which="d435" aria-pressed="true">D435</button>
-          <button data-cam-which="oak" aria-pressed="false">OAK</button>
+          <button data-cam-which="main" aria-pressed="true" class="cam-label-main">Main</button>
+          <button data-cam-which="oak" aria-pressed="false" class="cam-label-oak">Second</button>
           <button data-cam-which="both" aria-pressed="false">Both</button>
         </div>
         <div class="segmented small" role="group" aria-label="Camera stream">
@@ -114,27 +114,27 @@
           <button data-cam="both" aria-pressed="false">Both</button>
         </div>
       </div>
-      <div class="cams" data-view="color" data-which="d435">
-        <figure data-src="d435" data-ch="color">
-          <img id="cam-color" alt="D435 colour">
-          <figcaption><span>D435 colour</span><span id="cam-color-rate" class="num muted">no frames</span></figcaption>
+      <div class="cams" data-view="color" data-which="main">
+        <figure data-src="main" data-ch="color">
+          <img id="cam-color" alt="Main camera colour">
+          <figcaption><span><span class="cam-label-main">Main</span> colour</span><span id="cam-color-rate" class="num muted">no frames</span></figcaption>
         </figure>
-        <figure data-src="d435" data-ch="depth">
-          <img id="cam-depth" alt="D435 depth">
+        <figure data-src="main" data-ch="depth">
+          <img id="cam-depth" alt="Main camera depth">
           <figcaption>
-            <span>D435 depth</span>
+            <span><span class="cam-label-main">Main</span> depth</span>
             <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
             <span id="cam-depth-rate" class="num muted">no frames</span>
           </figcaption>
         </figure>
         <figure data-src="oak" data-ch="color">
-          <img id="cam-oak_color" alt="OAK colour">
-          <figcaption><span>OAK colour</span><span id="cam-oak_color-rate" class="num muted">no frames</span></figcaption>
+          <img id="cam-oak_color" alt="Second camera colour">
+          <figcaption><span><span class="cam-label-oak">Second</span> colour</span><span id="cam-oak_color-rate" class="num muted">no frames</span></figcaption>
         </figure>
         <figure data-src="oak" data-ch="depth">
-          <img id="cam-oak_depth" alt="OAK depth">
+          <img id="cam-oak_depth" alt="Second camera depth">
           <figcaption>
-            <span>OAK depth</span>
+            <span><span class="cam-label-oak">Second</span> depth</span>
             <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
             <span id="cam-oak_depth-rate" class="num muted">no frames</span>
           </figcaption>

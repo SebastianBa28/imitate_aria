@@ -48,11 +48,12 @@ class Component:
         return cmd + (["--ros-args"] + args if args else [])
 
 
-def components(profile, hand=None, camera=None, oak=None, calibrate=False, policy=True, aria=None):
+def components(profile, hand=None, camera=None, oak=None, calibrate=False, policy=True, aria=None, labels=None):
     """Processes for a profile ("mock" or "real"), in start order. hand/camera/oak ("mock"|"real"|None, oak
     also "off") override the profile; the arm is only simulated in the mock profile (the real one runs on the
     NUC). aria ("mock"|"real"|"off"|None = off): teleop from the Aria glasses' hand tracking; it adds aria_node
-    and switches policy_node to TELEOP_PLUGIN. Never on by default, whatever the profile."""
+    and switches policy_node to TELEOP_PLUGIN. Never on by default, whatever the profile.
+    labels: {"camera": ..., "oak": ...} camera names for the titles (station.yaml `label`)."""
     if profile not in ("mock", "real"):
         raise ValueError(f"profile must be mock or real, got {profile!r}")
     for name, value, allowed in (("hand", hand, ("mock", "real")), ("camera", camera, ("mock", "real")),
@@ -62,20 +63,24 @@ def components(profile, hand=None, camera=None, oak=None, calibrate=False, polic
     mock_hand = (hand or profile) == "mock"
     mock_camera = (camera or profile) == "mock"
     oak = oak or profile
+    cam_label = (labels or {}).get("camera") or "Main"
+    oak_label = (labels or {}).get("oak") or "Second"
     out = []
     if profile == "mock":
         out.append(Component("arm", "deploy.nodes.mock_arm", "Arm (simulated)", contract.ARM_POSE))
     out.append(Component("hand", "deploy.nodes.hand_node", "Hand (simulated)" if mock_hand else "Hand (ORCA)",
                          contract.HAND_STATE, (f"mock:={str(mock_hand).lower()}", f"calibrate:={str(calibrate).lower()}"),
                          requires=() if mock_hand else ("orca_core",), confirm="" if mock_hand else HAND_MOVES))
-    out.append(Component("camera", "deploy.nodes.mock_camera" if mock_camera else "deploy.nodes.realsense_node",
-                         "Camera (simulated)" if mock_camera else "Camera (RealSense)", contract.CAMERA_COLOR,
-                         requires=() if mock_camera else ("pyrealsense2",)))
+    if mock_camera:
+        out.append(Component("camera", "deploy.nodes.mock_camera", f"{cam_label} camera (simulated)", contract.CAMERA_COLOR))
+    else:   # an OAK on the CAMERA_* topics (the RealSense D435 is no longer used: deploy/nodes/realsense_node.py)
+        out.append(Component("camera", "deploy.nodes.oak_node", f"{cam_label} camera (OAK)", contract.CAMERA_COLOR,
+                             ("camera:=camera",), requires=("depthai",), node_name="oak_camera"))
     if oak == "mock":
-        out.append(Component("oak", "deploy.nodes.mock_camera", "OAK camera (simulated)", contract.OAK_COLOR,
+        out.append(Component("oak", "deploy.nodes.mock_camera", f"{oak_label} camera (simulated)", contract.OAK_COLOR,
                              ("camera:=oak",), node_name="mock_oak"))
     elif oak == "real":
-        out.append(Component("oak", "deploy.nodes.oak_node", "OAK camera", contract.OAK_COLOR, requires=("depthai",)))
+        out.append(Component("oak", "deploy.nodes.oak_node", f"{oak_label} camera (OAK)", contract.OAK_COLOR, requires=("depthai",)))
     teleop = aria in ("mock", "real")
     if teleop:
         out.append(Component("aria", "deploy.nodes.aria_node",

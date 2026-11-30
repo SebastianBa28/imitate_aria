@@ -6,14 +6,15 @@ import { MeshView, loadRobotMeshes } from "./mesh3d.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = 180 / Math.PI;
-const CHANNELS = ["color", "depth", "oak_color", "oak_depth"];   // byte 0 of a binary message (server CHANNELS)
+const CHANNELS = ["color", "depth", "oak_color", "oak_depth"];   // byte 0 of a binary message (server CHANNELS);
+// color/depth = main camera (config.camera), oak_* = second camera (config.oak)
 // name -> [title, unit, smallest y range shown (keeps noise from filling the plot)]
 const METRIC_NAMES = {
   latency_ms: ["Policy latency", "ms", 10],
   loop_hz: ["Loop rate", "Hz", 4],
   "obs_age_ms.hand": ["Hand obs. age", "ms", 20],
   "obs_age_ms.arm": ["Arm obs. age", "ms", 20],
-  "obs_age_ms.color": ["Camera obs. age", "ms", 20],
+  "obs_age_ms.color": ["Main camera obs. age", "ms", 20],
   hand_clip_deg: ["Hand clipped", "deg", 2],
   arm_clip_mm: ["Arm clipped", "mm", 2],
 };
@@ -31,7 +32,7 @@ const state = {
   windowS: 30,
   paused: false,
   pausedAt: null,
-  cam: { view: "color", which: "d435", frames: Object.fromEntries(CHANNELS.map((c) => [c, []])), urls: {} },
+  cam: { view: "color", which: "main", frames: Object.fromEntries(CHANNELS.map((c) => [c, []])), urls: {} },
   charts: { metrics: new Map() },
   events: [],
   procs: [],                 // supervisor status rows (see deploy/station/supervisor.py)
@@ -933,9 +934,18 @@ async function main() {
   const [near, far] = c.camera.depth_range_mm;
   document.querySelectorAll(".depth-near").forEach((el) => { el.textContent = `${(near / 1000).toFixed(2)} m`; });
   document.querySelectorAll(".depth-far").forEach((el) => { el.textContent = `${(far / 1000).toFixed(1)} m`; });
-  if (!c.oak) {   // no OAK in this profile (IMITATE_STATION_OAK=off): D435 only
+  // camera names from station.yaml (camera.label / oak.label)
+  const label = (cls, text) => document.querySelectorAll(`.${cls}`).forEach((el) => { el.textContent = text; });
+  label("cam-label-main", c.camera.label);
+  $("cam-color").alt = `${c.camera.label} colour`;
+  $("cam-depth").alt = `${c.camera.label} depth`;
+  if (c.oak) {
+    label("cam-label-oak", c.oak.label);
+    $("cam-oak_color").alt = `${c.oak.label} colour`;
+    $("cam-oak_depth").alt = `${c.oak.label} depth`;
+  } else {   // no second camera in this profile (IMITATE_STATION_OAK=off): main camera only
     $("cam-which").hidden = true;
-    document.querySelector(".cams").dataset.which = "d435";
+    document.querySelector(".cams").dataset.which = "main";
   }
   buildProcesses();
   buildRobot();

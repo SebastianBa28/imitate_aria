@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Imitation learning from human demos recorded with Meta Project Aria Gen2 glasses, deployed on an ORCA v2 right hand + Franka Panda arm + RealSense D435 + Luxonis OAK-D Pro (second camera). Three stages, each in `packages/`:
+Imitation learning from human demos recorded with Meta Project Aria Gen2 glasses, deployed on an ORCA v2 right hand + Franka Panda arm + two Luxonis OAK-D Pro AF cameras (the RealSense D435 was replaced on 2026-11-29). Three stages, each in `packages/`:
 
 1. **data** (`packages/data/`): record `.vrs` → post-process into 3D object point tracks + hand landmarks → build a LeRobot dataset.
 2. **policy** (`packages/policy/`): training; `il.py` is an empty placeholder. No trained policy exists yet.
@@ -56,13 +56,12 @@ Robot side (`cd packages/deploy`; tasks set `ROS_DOMAIN_ID` themselves, see "ROS
 pixi run test                        # pytest -q tests ../common/tests (no ROS or hardware needed)
 pixi run pytest -q tests/test_manual.py::test_jog_accumulates_and_stays_in_the_workspace   # one test
 pixi run mock                        # everything simulated, domain 0; dashboard at http://127.0.0.1:8000
-pixi run -e hw real-arm              # real Franka + RealSense, simulated hand (domain 7); append camera:=mock to also simulate the camera
-pixi run -e hw real                  # real hand + RealSense + Franka (domain 7); the hand moves to neutral on startup
+pixi run -e hw real-arm              # real Franka + both OAKs, simulated hand (domain 7); append camera:=mock oak:=mock to also simulate the cameras
+pixi run -e hw real                  # real hand + both OAKs + Franka (domain 7); the hand moves to neutral on startup
 pixi run -e hw spike-ping arm        # arm link check: expect "OK: ~30 Hz, frame 'world', position x y z"
-pixi run -e hw spike-realsense       # expect ~30 fps and USB 3.x
 pixi run spike-env                   # checks the pixi env imports (no hardware)
 pixi run station                     # dashboard alone (domain 0); start/stop the mock nodes from its Processes card
-pixi run -e hw station-real          # dashboard alone, real profile (domain 7): start the real hand/RealSense/policy from the card
+pixi run -e hw station-real          # dashboard alone, real profile (domain 7): start the real hand/OAKs/policy from the card
 pixi run -e hw station-real-arm      # same with a simulated hand
 pixi run -e hw spike-orca            # reads hand joints, moves nothing; needs config/orca/right/calibration.yaml
 pixi run -e hw ros2 launch launch/robot.launch.py profile:=real calibrate:=true   # recalibrate the hand (fingers sweep full range)
@@ -73,7 +72,7 @@ pixi run -e hw station-teleop-real   # dashboard; start hand, "Aria glasses" and
 
 Launch options (`launch/robot.launch.py`, run from `packages/deploy/`):
 - `profile:=mock|real`
-- `hand:=mock|real`, `camera:=mock|real` (RealSense) and `oak:=mock|real|off` override the profile. The arm is never mocked in `real`.
+- `hand:=mock|real`, `camera:=mock|real` (main OAK) and `oak:=mock|real|off` (second OAK) override the profile. The arm is never mocked in `real`.
 - `station:=false`, `policy:=false`, `calibrate:=true`
 - `aria:=mock|real` (teleop, default off)
 
@@ -105,8 +104,8 @@ The AINA recipe (arXiv 2511.16661):
 ### Nodes and config
 - Each node is its own Python process (`python -m deploy.nodes.<x>`):
   - `hand_node`: real ORCA via `deploy/hw/orca.py`, or a first-order-lag mock.
-  - `realsense_node` / `mock_camera`.
-  - `oak_node` / `mock_camera -p camera:=oak` (node `mock_oak`): the second camera, on `OAK_*` topics; size in `station.yaml` `oak:`.
+  - Cameras: two OAKs, both `oak_node`. The main one runs with `-p camera:=camera` (node `oak_camera`, `CAMERA_*` topics, the ones `policy_node` reads, `station.yaml` `camera:`); the second with the default `camera:=oak` (`OAK_*` topics, `oak:`). Each section's `device` MxId picks the unit and `label` is the dashboard's name for it. Mocks: `mock_camera` / `mock_camera -p camera:=oak` (node `mock_oak`).
+  - `realsense_node` is unused (the RealSense was replaced; the `camera:` section now describes an OAK).
   - `mock_arm` (mock profile only), `aria_node`, `policy_node`, and the station server (`deploy.station.server`).
 - Which nodes a profile runs, with which parameters, is defined once in `deploy/components.py` (ROS-free) and used by both the launch file and the dashboard.
 - All topic names come from `imitate_common.contract`. All rates, limits, workspace and paths come from `config/station.yaml` (loaded by `deploy/config.py`; override the whole file with `IMITATE_DEPLOY_CONFIG=/path.yaml`). Don't hardcode either in nodes.
@@ -134,7 +133,7 @@ Preserve all of these guarantees when editing.
 ### Station server (`deploy/station/`)
 - `server.py` is one process with a ROS bridge on a background thread (`bridge.py`) and a FastAPI app:
   - `GET /api/config`, `POST /api/command`, `POST /api/manual`, `POST /api/process`, `GET /api/processes`.
-  - WebSocket `/ws`: JSON snapshot/ticks + binary JPEG frames. The first byte is the channel: 0 colour, 1 depth, 2 OAK colour, 3 OAK depth (`server.CHANNELS` = `app.js` `CHANNELS`).
+  - WebSocket `/ws`: JSON snapshot/ticks + binary JPEG frames. The first byte is the channel: 0/1 main camera colour/depth, 2/3 second camera colour/depth (`server.CHANNELS` = `app.js` `CHANNELS`).
 - `buffers.py`, `monitor.py`, `supervisor.py`, `robot_view.py` are ROS-free, which is why `tests/test_station_core.py` and `tests/test_supervisor.py` run without ROS. Keep logic testable that way.
 - The bridge logs refused policy commands (`"<cmd>: <reason>"`) as warnings.
 - No login: keep `station.host: 127.0.0.1`.
@@ -145,7 +144,7 @@ Preserve all of these guarantees when editing.
 - Real profile:
   - The arm (NUC controller) is a monitored-only row (`components.monitored`, live/no data).
   - A component with a `confirm` warning (the real hand, which moves to neutral on start) is refused with 409 + the warning until the request has `confirmed: true` (the page asks via `confirm()`).
-  - Hardware nodes whose driver (`requires`: orca_core, pyrealsense2, depthai) is missing are refused, so the real profile needs the hw env.
+  - Hardware nodes whose driver (`requires`: orca_core, depthai) is missing are refused, so the real profile needs the hw env.
   - Calibration is never started from the dashboard.
 - Child processes:
   - Each child gets its own process group. Stop = SIGINT → SIGTERM → SIGKILL, 5 s apart, like the launch file.
@@ -223,7 +222,10 @@ Status, test settings and the design history are in `docs/notes.md`.
 
 Full history and known faults: `docs/notes.md`.
 
-- RealSense D435 and OAK-D Pro both need USB 3. The D435 streams `848x480@30` (full colour FOV). Only one process can open the OAK.
+- Two OAK-D Pro AF (depthai 2.x API): `19443010914B9A2E00` = main camera ("Side"), `1844301041F9AC0F00` = second ("Back").
+  - 1080p colour scaled on the device to 960x540 (full FOV), autofocus locked at the calibrated lens position, 640x400 stereo depth aligned to colour on the device at the output size (aligning at 1080p capped it at ~26 fps, ~150 ms latency).
+  - Both need USB 3; 30 Hz on all four topics with both running. Only one process can open a unit.
+  - `dai.Device` needs a `DeviceInfo` from `getAllAvailableDevices()` (matched by MxId), not one built from the id, in this version.
 - ORCA hand: `/dev/ttyACM0`/`ACM1` (`port: auto`), group `dialout`.
   - `config/orca/right/calibration.yaml` is gitignored. hand_node refuses to start without it unless `calibrate:=true`.
   - The neutral wrist is 0°, set in both `hand.NEUTRAL_DEG` and `config/orca/right/config.yaml` `neutral_position`; keep them equal.

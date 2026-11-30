@@ -199,7 +199,9 @@ def test_mock_profile_components():
     assert hand.label == "hand_node"
     assert hand.argv("py") == ["py", "-m", "deploy.nodes.hand_node", "--ros-args",
                                "-p", "mock:=true", "-p", "calibrate:=false"]
-    assert comps[2].module == "deploy.nodes.mock_camera"
+    assert comps[2].module == "deploy.nodes.mock_camera" and comps[2].title == "Main camera (simulated)"
+    titles = {c.name: c.title for c in components("real", labels={"camera": "Side", "oak": "Back"})}
+    assert titles["camera"] == "Side camera (OAK)" and titles["oak"] == "Back camera (OAK)"
     assert [c.name for c in components("mock", policy=False)] == ["arm", "hand", "camera", "oak"]
 
 
@@ -207,7 +209,10 @@ def test_real_profile_components_and_overrides():
     comps = {c.name: c for c in components("real", hand="mock", calibrate=True)}
     assert "arm" not in comps   # the real arm runs on the NUC
     assert comps["hand"].params == ("mock:=true", "calibrate:=true")
-    assert comps["camera"].module == "deploy.nodes.realsense_node"
+    cam = comps["camera"]   # the main camera is an OAK on the CAMERA_* topics
+    assert cam.module == "deploy.nodes.oak_node" and cam.label == "oak_camera"
+    assert cam.argv("py") == ["py", "-m", "deploy.nodes.oak_node", "--ros-args",
+                              "-p", "camera:=camera", "-r", "__node:=oak_camera"]
     with pytest.raises(ValueError):
         components("sim")
     with pytest.raises(ValueError):
@@ -242,7 +247,7 @@ def test_domain_refusal_and_liveness():
 def test_real_hardware_needs_confirmation_and_drivers():
     comps = {c.name: c for c in components("real")}
     assert comps["hand"].confirm and comps["hand"].requires == ("orca_core",)
-    assert comps["camera"].requires == ("pyrealsense2",)
+    assert comps["camera"].requires == ("depthai",) and not comps["camera"].confirm
     assert comps["oak"].requires == ("depthai",) and not comps["oak"].confirm
     assert not comps["policy"].confirm
     mock = {c.name: c for c in components("real", hand="mock", camera="mock")}

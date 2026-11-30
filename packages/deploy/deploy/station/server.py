@@ -14,7 +14,7 @@ API
                        else 409 {"ok": false, "confirm": "<warning>"}
   GET  /api/processes  state of the processes the dashboard can start (deploy/station/supervisor.py)
   WS   /ws             text JSON: {"type": "snapshot"|"tick", ...}; binary: 1 byte channel (0 colour,
-                       1 depth, 2 OAK colour, 3 OAK depth) + JPEG
+                       1 depth: main camera; 2 colour, 3 depth: second camera) + JPEG
 
 Processes: the station starts and stops one profile's nodes itself (deploy.components; IMITATE_STATION_PROFILE
 = mock (default) | real, IMITATE_STATION_HAND / _CAMERA = mock|real and _OAK = mock|real|off override it). They stop with the station.
@@ -56,7 +56,9 @@ CHANNELS = {"color": 0, "depth": 1, "oak_color": 2, "oak_depth": 3}   # byte 0 o
 SNAPSHOT_POINTS, TICK_POINTS = 1500, 60
 PROFILE, HAND, CAMERA, OAK, ARIA = station_selection(os.environ)   # processes the dashboard can start
 DOMAIN = os.environ.get("ROS_DOMAIN_ID", "0")
-COMPONENTS = {c.name: c for c in components(PROFILE, hand=HAND, camera=CAMERA, oak=OAK, aria=ARIA)}
+CAMERA_LABELS = {"camera": CONF["camera"].get("label") or "Main", "oak": CONF["oak"].get("label") or "Second"}
+COMPONENTS = {c.name: c for c in components(PROFILE, hand=HAND, camera=CAMERA, oak=OAK, aria=ARIA,
+                                            labels=CAMERA_LABELS)}
 TELEOP = "aria" in COMPONENTS   # policy_node runs AriaTeleopPolicy (hand only) at aria.teleop_hz
 MONITORED = {c.name: c for c in monitored(PROFILE)}       # shown, never started (the NUC's arm controller)
 LOG_SNAPSHOT_LINES, LOG_TICK_LINES = 300, 200
@@ -207,8 +209,10 @@ def get_config():
         "manual": CONF.get("manual", {}),
         "hand_neutral": hand.NEUTRAL_RAD.tolist(),
         "camera": {"width": CONF["camera"]["width"], "height": CONF["camera"]["height"], "fps": CONF["camera"]["fps"],
+                   "label": CAMERA_LABELS["camera"],
                    "stream_hz": SC["camera_hz"], "depth_range_mm": list(DEPTH_RANGE_MM)},
-        "oak": ({"width": CONF["oak"]["width"], "height": CONF["oak"]["height"], "fps": CONF["oak"]["fps"]}
+        "oak": ({"width": CONF["oak"]["width"], "height": CONF["oak"]["height"], "fps": CONF["oak"]["fps"],
+                 "label": CAMERA_LABELS["oak"]}
                 if "oak" in COMPONENTS else None),
         "channels": list(CHANNELS),
         "kinematics": KINEMATICS,
@@ -330,6 +334,15 @@ async def ws(socket: WebSocket):
             await asyncio.sleep(max(0.0, period - (time.monotonic() - t0)))
     except (WebSocketDisconnect, RuntimeError):
         pass  # client went away
+
+
+@app.middleware("http")
+async def no_cache(request, call_next):
+    """The page has no build step or version in its URLs: make browsers revalidate so an edited app.js/index.html
+    is picked up on reload (a 304 when unchanged)."""
+    response = await call_next(request)
+    response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 if ROBOT_ASSETS.exists():

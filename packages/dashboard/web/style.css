@@ -215,7 +215,7 @@ button.danger-outline { color: var(--critical-ink); border-color: var(--critical
 .cams { display: grid; gap: 10px; }
 .cams[data-view="both"], .cams[data-which="both"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .cams[data-view="color"] figure[data-ch="depth"], .cams[data-view="depth"] figure[data-ch="color"],
-.cams[data-which="d435"] figure[data-src="oak"], .cams[data-which="oak"] figure[data-src="d435"] { display: none; }
+.cams[data-which="main"] figure[data-src="oak"], .cams[data-which="oak"] figure[data-src="main"] { display: none; }
 .cams figure { margin: 0; }
 .cams img {
   display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain;

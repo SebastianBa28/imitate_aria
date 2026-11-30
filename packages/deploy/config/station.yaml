@@ -24,16 +24,25 @@ arm:
   # (gripper-down home: palm facing the base 45 deg to the robot's right, thumb towards the base on the robot's left).
   T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
 
+# two Luxonis OAKs (deploy/nodes/oak_node.py). `camera` is the main one (CAMERA_* topics, what the policy
+# reads), `oak` the second (OAK_* topics). device = MxId (logged by oak_node at startup; list them with
+# `pixi run -e hw python -c "import depthai as d; print([i.getMxId() for i in d.Device.getAllAvailableDevices()])"`);
+# null = first free OAK. label is the name the dashboard shows.
 camera:
-  width: 848
-  height: 480
-  fps: 30
-
-oak:                                # second camera (Luxonis OAK, deploy/nodes/oak_node.py)
+  label: Side
+  device: 19443010914B9A2E00
   width: 960                        # colour: 1080p sensor scaled by 1/2 on the device (full FOV);
   height: 540                       # depth (640x400 stereo) is aligned to it at this size
   fps: 30
   ir_projector_ma: 0                # IR dot projector (OAK Pro only), 0 = off; ~800 helps on plain surfaces
+
+oak:
+  label: Back
+  device: 1844301041F9AC0F00
+  width: 960
+  height: 540
+  fps: 30
+  ir_projector_ma: 0
 
 aria:                               # teleop from the Aria glasses' hand tracking (aria_node, AriaTeleopPolicy)
   udp_port: 5815                    # localhost port the glasses streamer (packages/data/aria_stream.py) sends to
