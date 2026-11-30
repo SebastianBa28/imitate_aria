@@ -15,6 +15,9 @@ of the board, z UP out of the table. Units: metres.
     # 1. board FLAT on the table in the workspace, both cameras see it, hold still >= 2 s (defines world)
     # 2. then pick it up and slowly tilt / move it through both views for ~10-15 s (refines camera<->camera)
     uv run python packages/data/scene_calib.py raw_data/scene/calib_nov30 [--square-mm 39.6]
+    # another board, e.g. one shown on a laptop screen lying on the table (surface 3 mm above it):
+    uv run python packages/data/scene_calib.py <clip> --squares 10x5 --dictionary DICT_6X6_250 --square-mm 25 \
+        --marker-mm 17.5 --board-z-mm 3
 
 Writes <clip>/calib.json and <clip>/calib_check.jpg (world axes + board corners drawn on each camera).
 scene_process.py picks up the calibration clip of the same day automatically (or --calib PATH).
@@ -44,8 +47,15 @@ from scipy.spatial.transform import Rotation
 from aina.geometry import inv, transform, triangulate
 from aina.scene_io import SceneRecording
 
-BOARD = {"squares_x": 7, "squares_y": 5, "square_mm": 36.0, "marker_mm": 27.0, "dictionary": "DICT_5X5_100"}  # fits A4
-T_WORLD_BOARD = np.diag([1.0, -1.0, -1.0, 1.0])  # board frame (z into the board) -> table frame (z up)
+BOARD = {"squares_x": 7, "squares_y": 5, "square_mm": 36.0, "marker_mm": 27.0, "dictionary": "DICT_5X5_100",
+         "z_mm": 0.0}  # fits A4; z_mm = height of the board surface above the table (e.g. a screen)
+
+
+def t_world_board(spec):
+    """Board frame (z into the board) -> table frame (z up), board surface spec['z_mm'] above the table."""
+    T = np.diag([1.0, -1.0, -1.0, 1.0])
+    T[2, 3] = spec.get("z_mm", 0.0) / 1000.0
+    return T
 MIN_CORNERS = 6
 
 
@@ -90,12 +100,12 @@ def T_to_rt(T):
     return cv2.Rodrigues(T[:3, :3])[0].reshape(3), T[:3, 3].copy()
 
 
-def detect(cam, board, stride):
-    """{frame index: (ids (n,), corners (n,2), T_cam_board, rms px)} for frames with >= MIN_CORNERS corners."""
+def detect(cam, board, idxs):
+    """{frame index: (ids (n,), corners (n,2), T_cam_board, rms px)} for the frames `idxs` (sorted) with
+    >= MIN_CORNERS corners."""
     det = cv2.aruco.CharucoDetector(board)
     obj_all = board.getChessboardCorners()
     out = {}
-    idxs = list(range(0, len(cam), stride))
     for i, rgb in zip(idxs, cam.colors(idxs)):
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         corners, ids, _, _ = det.detectBoard(gray)
@@ -123,9 +133,9 @@ def mean_pose(Ts):
 
 
 # ----------------------------------------------------------------------------- joint refinement
-def refine(cams, obs, T_world_cam0, T_world_board0, flat_frames, obj_all):
+def refine(cams, obs, T_world_cam0, T_world_board0, flat_frames, obj_all, T_flat):
     """obs: list of (frame key, cam id, ids, corners). Optimizes T_world_cam per camera and T_world_board per
-    non-flat frame (flat frames are fixed at T_WORLD_BOARD). Returns (T_world_cam, T_world_board, rms per cam)."""
+    non-flat frame (flat frames are fixed at T_flat). Returns (T_world_cam, T_world_board, rms per cam)."""
     cam_ids = list(T_world_cam0)
     moving = sorted({k for k, *_ in obs if k not in flat_frames})
     ci = {c: i for i, c in enumerate(cam_ids)}
@@ -149,7 +159,7 @@ def refine(cams, obs, T_world_cam0, T_world_board0, flat_frames, obj_all):
         T_cw, T_wb = unpack(x)
         res = []
         for k, c, ids, uv in obs:
-            T_cb = T_cw[c] @ T_wb.get(k, T_WORLD_BOARD)
+            T_cb = T_cw[c] @ T_wb.get(k, T_flat)
             rvec, tvec = T_to_rt(T_cb)
             proj, _ = cv2.projectPoints(obj_all[ids], rvec, tvec, cams[c].K, cams[c].dist)
             res.append((proj.reshape(-1, 2) - uv).ravel())
@@ -208,14 +218,14 @@ def triangulation_check(cams, T_world_cam, pairs, dets, spec):
     return {"n": int(len(errs)), "mean_mm": round(float(errs.mean()), 2), "p95_mm": round(float(np.percentile(errs, 95)), 2)}
 
 
-def draw_check(cam, rgb, T_world_cam, det, obj_all):
+def draw_check(cam, rgb, T_world_cam, det, obj_all, T_flat):
     out = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     T_cw = inv(T_world_cam)
     rvec, tvec = T_to_rt(T_cw)
     cv2.drawFrameAxes(out, cam.K, cam.dist, rvec, tvec, 0.1, 3)
     if det is not None:
         ids, uv = det[:2]
-        P_world = transform(T_WORLD_BOARD, obj_all[ids])
+        P_world = transform(T_flat, obj_all[ids])
         proj = cam.project(transform(T_cw, P_world))
         for (u, v), (pu, pv) in zip(uv, proj):
             cv2.circle(out, (int(u), int(v)), 6, (0, 255, 0), 2)              # detected
@@ -238,6 +248,12 @@ def main():
                     help=f"measured square size of YOUR print (default {BOARD['square_mm']})")
     ap.add_argument("--marker-mm", type=float, default=None,
                     help="measured marker size (default: scaled with --square-mm)")
+    ap.add_argument("--squares", default=None,
+                    help=f"board squares as XxY, OpenCV order (default {BOARD['squares_x']}x{BOARD['squares_y']})")
+    ap.add_argument("--dictionary", default=BOARD["dictionary"], help=f"ArUco dictionary (default {BOARD['dictionary']})")
+    ap.add_argument("--board-z-mm", type=float, default=0.0,
+                    help="height of the board surface above the table during the flat part (e.g. 3 for a screen "
+                         "lying on the table), so world z = 0 stays on the table (default 0)")
     ap.add_argument("--flat-s", type=float, default=2.0,
                     help="the board lies flat and still during the first FLAT_S seconds (default 2)")
     ap.add_argument("--stride", type=int, default=2, help="use every Nth frame (default 2)")
@@ -250,6 +266,13 @@ def main():
         spec["square_mm"] = args.square_mm
     elif args.marker_mm:
         spec["marker_mm"] = args.marker_mm
+    if args.squares:
+        spec["squares_x"], spec["squares_y"] = (int(v) for v in args.squares.lower().split("x"))
+    spec["dictionary"] = args.dictionary
+    spec["z_mm"] = args.board_z_mm
+    if spec["marker_mm"] >= spec["square_mm"]:
+        sys.exit(f"marker ({spec['marker_mm']} mm) must be smaller than the square ({spec['square_mm']} mm)")
+    T_flat = t_world_board(spec)
     if args.make_board:
         write_board(BOARD, args.out, args.dpi)
         return
@@ -264,10 +287,15 @@ def main():
     obj_all = board.getChessboardCorners().astype(np.float64)
 
     print(f"{rec.name}: cameras {list(cams)}, board {spec}")
+    # pair first, then detect exactly the paired frames: with unsynced cameras the partner of every
+    # stride-th reference frame can fall on frames a per-camera stride would skip
+    ref = list(cams)[0]
+    _, pairing = rec.pair(ref, stride=args.stride, max_dt=args.max_dt)
     dets = {}
     for c, cam in cams.items():
-        dets[c] = detect(cam, board, args.stride)
-        n = len(range(0, len(cam), args.stride))
+        idxs = sorted({int(i) for i in pairing[c] if i >= 0})
+        dets[c] = detect(cam, board, idxs)
+        n = len(idxs)
         rms = np.median([d[3] for d in dets[c].values()]) if dets[c] else float("nan")
         print(f"  {c}: board in {len(dets[c])}/{n} frames, median PnP reprojection {rms:.2f} px")
 
@@ -280,7 +308,7 @@ def main():
         if len(flat) < 3:
             sys.exit(f"{c} saw the board in only {len(flat)} frames of the first {args.flat_s} s: the board must lie "
                      "flat at the start of the clip, visible to every camera (or raise --flat-s)")
-        Ts = [T_WORLD_BOARD @ inv(dets[c][i][2]) for i in flat]
+        Ts = [T_flat @ inv(dets[c][i][2]) for i in flat]
         T_world_cam0[c] = mean_pose(Ts)
         spread = np.max([np.linalg.norm(T[:3, 3] - T_world_cam0[c][:3, 3]) for T in Ts]) * 1000
         print(f"  {c}: {len(flat)} flat frames, camera position spread {spread:.1f} mm"
@@ -288,8 +316,6 @@ def main():
         flat_by_cam[c] = set(flat)
 
     # observations: frame key = frame index on the reference camera's timeline
-    ref = list(cams)[0]
-    _, pairing = rec.pair(ref, stride=1, max_dt=args.max_dt)
     obs, flat_keys, T_world_board0, pairs = [], set(), {}, []
     for k, i_ref in enumerate(pairing[ref]):
         idx = {c: int(pairing[c][k]) for c in cams}
@@ -314,7 +340,7 @@ def main():
         obs = [(i, ref, dets[ref][i][0], dets[ref][i][1]) for i in flat_by_cam[ref]]
         flat_keys = set(flat_by_cam[ref])
     print(f"  joint refinement: {len(obs)} observations, {len(flat_keys)} flat + {len(T_world_board0)} moving frames")
-    T_world_cam, _, rms = refine(cams, obs, T_world_cam0, T_world_board0, flat_keys, obj_all)
+    T_world_cam, _, rms = refine(cams, obs, T_world_cam0, T_world_board0, flat_keys, obj_all, T_flat)
     for c in cams:
         d = np.linalg.norm(T_world_cam[c][:3, 3] - T_world_cam0[c][:3, 3]) * 1000
         print(f"  {c}: reprojection RMS {rms[c]:.2f} px, moved {d:.1f} mm from the flat-frame estimate, "
@@ -352,7 +378,7 @@ def main():
     imgs = []
     for c, cam in cams.items():
         i = min(flat_by_cam[c])
-        imgs.append(draw_check(cam, cam.color(i), T_world_cam[c], dets[c].get(i), obj_all))
+        imgs.append(draw_check(cam, cam.color(i), T_world_cam[c], dets[c].get(i), obj_all, T_flat))
     h = min(im.shape[0] for im in imgs)
     cv2.imwrite(os.path.join(rec.dir, "calib_check.jpg"),
                 np.hstack([cv2.resize(im, (int(im.shape[1] * h / im.shape[0]), h)) for im in imgs]))

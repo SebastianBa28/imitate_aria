@@ -1,0 +1,554 @@
+{
+ "world": "table frame: ChArUco board flat on the table at the start of the clip; origin = top-left chessboard corner, x along the rows, y towards the board's top edge, z up; metres",
+ "board": {
+  "squares_x": 10,
+  "squares_y": 5,
+  "square_mm": 25.0,
+  "marker_mm": 17.5,
+  "dictionary": "DICT_6X6_250",
+  "z_mm": 3.0
+ },
+ "clip": "calib_screen_nov29",
+ "flat_s": 2.0,
+ "cameras": {
+  "oak": {
+   "T_world_cam": [
+    [
+     -0.8413017582447642,
+     0.34295847739119345,
+     -0.41784068059462853,
+     0.4941887731288286
+    ],
+    [
+     0.5405301479092485,
+     0.5248496178153872,
+     -0.6575409020587594,
+     0.3961016002244836
+    ],
+    [
+     -0.006205705074691731,
+     -0.7790458019041983,
+     -0.6269363027931709,
+     0.5562332815789651
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "K": [
+    [
+     1545.3870849609375,
+     0.0,
+     950.2347412109375
+    ],
+    [
+     0.0,
+     1545.3870849609375,
+     516.3478393554688
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "dist": [
+    8.939491271972656,
+    -89.8104248046875,
+    -0.0006369688198901713,
+    -0.0003026902850251645,
+    359.6658020019531,
+    8.755643844604492,
+    -88.56551361083984,
+    354.21954345703125,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    1920,
+    1080
+   ],
+   "rms_px": 0.191,
+   "n_obs": 816
+  },
+  "oak_1": {
+   "T_world_cam": [
+    [
+     -0.009728575257594407,
+     -0.7622737186244083,
+     0.6471816844735132,
+     -0.3912089347229365
+    ],
+    [
+     -0.9999112601862982,
+     0.013306381279485247,
+     0.0006418488094989128,
+     -0.06894270426389876
+    ],
+    [
+     -0.009100910729515355,
+     -0.6471180094169545,
+     -0.7623355267283113,
+     0.6291042091980259
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "K": [
+    [
+     1555.5826416015625,
+     0.0,
+     945.4349365234375
+    ],
+    [
+     0.0,
+     1555.685302734375,
+     545.06298828125
+    ],
+    [
+     0.0,
+     0.0,
+     1.0
+    ]
+   ],
+   "dist": [
+    6.332081317901611,
+    -64.29888153076172,
+    3.1578572816215456e-05,
+    -2.0248417058610357e-05,
+    241.3563995361328,
+    6.125771522521973,
+    -63.0531005859375,
+    236.9006805419922,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "size": [
+    1920,
+    1080
+   ],
+   "rms_px": 0.195,
+   "n_obs": 816
+  }
+ },
+ "T_base_world": [
+  [
+   -0.010007231377799153,
+   -0.9999497685765645,
+   -0.0005618218814132066,
+   0.4252272490757891
+  ],
+  [
+   0.9999426381789834,
+   -0.010005011715742104,
+   -0.0038236229184450193,
+   -0.13477581726566726
+  ],
+  [
+   0.0038178098179174457,
+   -0.0006000535335333368,
+   0.9999925321040908,
+   -0.008197779785140465
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "checks": {
+  "baseline_m": 1.0027,
+  "triangulation": {
+   "n": 8209,
+   "mean_mm": 0.06,
+   "p95_mm": 0.14
+  }
+ },
+ "note": "Board shown on a laptop screen lying on the table (surface 3 mm above it), square size set by ruler to ~25 mm: scale is approximate. Sensor depth reads 4-8 % farther (oak 1.077, oak_1 1.042 on the table), partly depth bias since the cameras disagree. Check: tape-measure the oak<->oak_1 colour-lens distance (calibrated 1.00 m); if it differs, rerun scene_calib.py with --square-mm 25*measured/1.00. T_base_world (scene_handeye.py, handeye_nov29_1 + _2, 80 mm tag not measured) is provisional: ~1-2 cm, limited by the camera<->camera calibration (per-session solves differ by 22 mm / 0.5 deg).",
+ "handeye": {
+  "base_frame": [
+   "world"
+  ],
+  "sessions": [
+   "handeye_nov29_1",
+   "handeye_nov29_2"
+  ],
+  "tag": {
+   "dictionary": "DICT_APRILTAG_36h11",
+   "id": 0,
+   "size_mm": 80.0
+  },
+  "T_ee_tag": {
+   "shared": [
+    [
+     -0.018757571480901788,
+     -0.9997558456911632,
+     -0.011679148876780948,
+     0.0028692109788240093
+    ],
+    [
+     0.9996576428787393,
+     -0.018540050144567312,
+     -0.018462491022608777,
+     0.004665580786986869
+    ],
+    [
+     0.01824145132005236,
+     -0.012021461932064811,
+     0.9997613384737151,
+     -0.0008191313162229373
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
+  },
+  "residuals": {
+   "n": 36,
+   "rms_px": 9.18,
+   "pos_mm_median": 4.9,
+   "pos_mm_max": 11.6,
+   "rot_deg_median": 1.27,
+   "rot_deg_max": 1.66
+  },
+  "residuals_by_session": {
+   "handeye_nov29_1": {
+    "n": 18,
+    "rms_px": 7.42,
+    "pos_mm_median": 4.0,
+    "pos_mm_max": 6.5,
+    "rot_deg_median": 1.29,
+    "rot_deg_max": 1.66
+   },
+   "handeye_nov29_2": {
+    "n": 18,
+    "rms_px": 10.65,
+    "pos_mm_median": 5.7,
+    "pos_mm_max": 11.6,
+    "rot_deg_median": 1.27,
+    "rot_deg_max": 1.44
+   }
+  },
+  "per_observation": [
+   {
+    "session": "handeye_nov29_1",
+    "pose": 0,
+    "cam": "oak_1",
+    "rms_px": 8.51,
+    "pos_mm": 4.8,
+    "rot_deg": 1.49
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 1,
+    "cam": "oak_1",
+    "rms_px": 7.89,
+    "pos_mm": 5.3,
+    "rot_deg": 1.34
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 2,
+    "cam": "oak_1",
+    "rms_px": 3.15,
+    "pos_mm": 1.7,
+    "rot_deg": 1.27
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 3,
+    "cam": "oak_1",
+    "rms_px": 10.49,
+    "pos_mm": 4.2,
+    "rot_deg": 1.31
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 4,
+    "cam": "oak_1",
+    "rms_px": 7.75,
+    "pos_mm": 6.5,
+    "rot_deg": 1.11
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 5,
+    "cam": "oak_1",
+    "rms_px": 4.96,
+    "pos_mm": 1.7,
+    "rot_deg": 1.13
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 6,
+    "cam": "oak_1",
+    "rms_px": 13.48,
+    "pos_mm": 5.5,
+    "rot_deg": 0.86
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 7,
+    "cam": "oak_1",
+    "rms_px": 7.95,
+    "pos_mm": 3.1,
+    "rot_deg": 1.4
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 8,
+    "cam": "oak_1",
+    "rms_px": 10.01,
+    "pos_mm": 3.8,
+    "rot_deg": 1.38
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 9,
+    "cam": "oak_1",
+    "rms_px": 9.35,
+    "pos_mm": 3.5,
+    "rot_deg": 1.52
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 10,
+    "cam": "oak_1",
+    "rms_px": 1.63,
+    "pos_mm": 1.1,
+    "rot_deg": 0.72
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 11,
+    "cam": "oak_1",
+    "rms_px": 3.53,
+    "pos_mm": 6.0,
+    "rot_deg": 0.33
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 12,
+    "cam": "oak_1",
+    "rms_px": 7.79,
+    "pos_mm": 3.9,
+    "rot_deg": 0.93
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 13,
+    "cam": "oak_1",
+    "rms_px": 8.06,
+    "pos_mm": 6.3,
+    "rot_deg": 1.14
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 14,
+    "cam": "oak_1",
+    "rms_px": 3.97,
+    "pos_mm": 6.1,
+    "rot_deg": 1.48
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 15,
+    "cam": "oak_1",
+    "rms_px": 2.62,
+    "pos_mm": 5.1,
+    "rot_deg": 1.66
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 16,
+    "cam": "oak_1",
+    "rms_px": 4.68,
+    "pos_mm": 2.0,
+    "rot_deg": 1.43
+   },
+   {
+    "session": "handeye_nov29_1",
+    "pose": 17,
+    "cam": "oak_1",
+    "rms_px": 5.83,
+    "pos_mm": 3.5,
+    "rot_deg": 1.24
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 0,
+    "cam": "oak",
+    "rms_px": 3.74,
+    "pos_mm": 6.7,
+    "rot_deg": 1.44
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 1,
+    "cam": "oak",
+    "rms_px": 7.62,
+    "pos_mm": 5.1,
+    "rot_deg": 1.37
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 2,
+    "cam": "oak",
+    "rms_px": 19.2,
+    "pos_mm": 5.5,
+    "rot_deg": 1.26
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 3,
+    "cam": "oak",
+    "rms_px": 10.77,
+    "pos_mm": 5.8,
+    "rot_deg": 1.31
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 4,
+    "cam": "oak",
+    "rms_px": 10.15,
+    "pos_mm": 3.6,
+    "rot_deg": 1.37
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 5,
+    "cam": "oak",
+    "rms_px": 7.2,
+    "pos_mm": 4.2,
+    "rot_deg": 1.08
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 6,
+    "cam": "oak",
+    "rms_px": 3.96,
+    "pos_mm": 6.4,
+    "rot_deg": 1.01
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 7,
+    "cam": "oak",
+    "rms_px": 8.22,
+    "pos_mm": 8.3,
+    "rot_deg": 1.3
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 8,
+    "cam": "oak",
+    "rms_px": 9.73,
+    "pos_mm": 11.6,
+    "rot_deg": 1.3
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 9,
+    "cam": "oak",
+    "rms_px": 7.45,
+    "pos_mm": 6.2,
+    "rot_deg": 1.28
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 10,
+    "cam": "oak",
+    "rms_px": 6.84,
+    "pos_mm": 2.6,
+    "rot_deg": 1.24
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 11,
+    "cam": "oak",
+    "rms_px": 8.5,
+    "pos_mm": 4.1,
+    "rot_deg": 1.25
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 12,
+    "cam": "oak",
+    "rms_px": 7.18,
+    "pos_mm": 2.8,
+    "rot_deg": 1.1
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 13,
+    "cam": "oak",
+    "rms_px": 7.33,
+    "pos_mm": 2.1,
+    "rot_deg": 0.96
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 14,
+    "cam": "oak",
+    "rms_px": 3.27,
+    "pos_mm": 6.9,
+    "rot_deg": 0.95
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 15,
+    "cam": "oak",
+    "rms_px": 21.79,
+    "pos_mm": 7.6,
+    "rot_deg": 1.43
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 16,
+    "cam": "oak",
+    "rms_px": 3.9,
+    "pos_mm": 4.6,
+    "rot_deg": 1.44
+   },
+   {
+    "session": "handeye_nov29_2",
+    "pose": 17,
+    "cam": "oak",
+    "rms_px": 19.25,
+    "pos_mm": 9.0,
+    "rot_deg": 1.0
+   }
+  ],
+  "scale_check": {
+   "s": 1.019,
+   "square_mm_implied": 25.475,
+   "residuals": {
+    "n": 36,
+    "rms_px": 4.81,
+    "pos_mm_median": 6.2,
+    "pos_mm_max": 16.9,
+    "rot_deg_median": 1.21,
+    "rot_deg_max": 1.61
+   }
+  }
+ }
+}

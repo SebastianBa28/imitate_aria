@@ -44,5 +44,15 @@ third_party/
 datasets/
 
 
-# raw recordings (Aria .vrs in raw_data/wild, in-scene camera folders in raw_data/scene)
-raw_data/
+# raw recordings (Aria .vrs in raw_data/wild, in-scene camera folders in raw_data/scene),
+# except the small calibration results of the in-scene calibration clips
+raw_data/*
+!raw_data/scene/
+raw_data/scene/*/*
+!raw_data/scene/*/calib.json
+!raw_data/scene/*/calib_check.jpg
+!raw_data/scene/*/calib_3d.png
+!raw_data/scene/*/cross_reproj.jpg
+
+# latex description
+docs/

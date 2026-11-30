@@ -9,8 +9,8 @@ Imitation-learning data pipeline: record demonstrations with Meta Project Aria G
 recordings into a LeRobot dataset on the Hugging Face Hub. A second pipeline (`scene_*.py`) does the same for
 in-scene demos from fixed RGB-D cameras (two OAKs; earlier demos D435 + OAK, recorded with `packages/deploy/tools/record_cams.py` on
 branch `in-scene`), fused into a ChArUco-calibrated table frame. `packages/policy/il.py` and
-`packages/deploy/control.py` are empty placeholders, and `packages/common/`, `packages/deploy/{deploy,launch,tests}`
-hold no source yet. All working code is in `packages/data/`.
+`packages/deploy/control.py` are empty placeholders (the deploy code lives on other branches). All working code is
+in `packages/data/`.
 
 ## Commands
 
@@ -32,6 +32,9 @@ uv run python packages/data/scene_pack.py raw_data/scene/* [--delete-frames]    
 uv run python packages/data/scene_calib.py raw_data/scene/calib_nov30             # ChArUco clip -> calib.json (T_world_cam)
 uv run python packages/data/scene_process.py raw_data/scene/cup_insc_nov30 [--calib none --cams oak] [--append-to]
 uv run python packages/data/log.py --overwrite --input output/scene --repo-id SebastianBa28/imitate-aria-scene
+# batch QA: post-process every VRS into the dataset, one health line per npz, then summarize
+bash logs/batch_nov27/run_batch.sh          # globs raw_data/*.vrs (VRS now live in raw_data/wild/: adjust)
+uv run python logs/batch_nov27/health.py output/<stem>/<stem>_aina.npz
 ```
 
 Needs an NVIDIA GPU (developed on an 8 GB RTX 4060 Ti — keep memory use in mind; `--tracker online`
