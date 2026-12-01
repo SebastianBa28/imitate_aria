@@ -572,6 +572,8 @@ def main():
     ap.add_argument("--stride", type=int, default=1)
     ap.add_argument("--scale", type=float, default=1.0, help="downscale frames (memory/speed)")
     ap.add_argument("--box-thr", type=float, default=0.25)
+    ap.add_argument("--box-max-area", type=float, default=0.15,
+                    help="ignore boxes covering more of the frame than this (DINO boxes the table when a hand is over the box)")
     ap.add_argument("--tracker", choices=["online", "offline"], default="online",
                     help="CoTracker3 model: online (sliding windows, memory independent of clip length) or offline "
                          "(whole clip at once, better through occlusions, needs more memory) (default online)")
@@ -643,7 +645,7 @@ def main():
 
     seg_rgb = frames[0]
     print("step 1: boxes on frame 0")
-    boxes = boxes_grounding_dino(seg_rgb, prompts, args.device, args.box_thr)
+    boxes = boxes_grounding_dino(seg_rgb, prompts, args.device, args.box_thr, args.box_max_area)
     if not boxes:
         raise SystemExit("no boxes on frame 0; lower --box-thr or pick another start frame with --start")
 

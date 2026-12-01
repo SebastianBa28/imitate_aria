@@ -17,21 +17,32 @@ of the board, z UP out of the table. Units: metres.
     uv run python packages/data/scene_calib.py raw_data/scene/calib_nov30 [--square-mm 39.6]
     # another board, e.g. one shown on a laptop screen lying on the table (surface 3 mm above it):
     uv run python packages/data/scene_calib.py <clip> --squares 10x5 --dictionary DICT_6X6_250 --square-mm 25 \
-        --marker-mm 17.5 --board-z-mm 3
+        --marker-mm 18 --board-z-mm 3
 
-Writes <clip>/calib.json and <clip>/calib_check.jpg (world axes + board corners drawn on each camera).
+Writes <clip>/calib.json, <clip>/calib_check.jpg (world axes + board corners drawn on each camera) and
+<clip>/depth_fit.png (sensor depth error vs distance per camera, before/after the depth correction).
 scene_process.py picks up the calibration clip of the same day automatically (or --calib PATH).
 
 calib.json:
     world            text description of the frame
     board            board spec (squares, square/marker size, dictionary)
-    cameras.<cam>    T_world_cam (4x4, camera->world), K (3x3), dist, size [W,H], rms_px, n_obs
+    cameras.<cam>    T_world_cam (4x4, camera->world), K (3x3), dist, size [W,H], rms_px, n_obs,
+                     depth_correction (see below; null if too few samples)
     T_base_world     robot base <- world (4x4), null until the hand-eye calibration is done
     checks           cross-camera triangulation error of the board corners, camera baseline
 
 Method: per camera, ChArUco corners -> solvePnP for every frame; T_world_cam from the still flat frames;
 then one joint least-squares over all frames that both cameras see (camera poses + one board pose per
 frame, the flat frames' board pose fixed at the world origin) minimizing corner reprojection error.
+
+Depth correction (per camera): the calibration is the metric reference, the sensor depth is corrected to it.
+At every board corner of every observation the calibrated depth (z of the corner in the camera, from the refined
+camera and board poses) is compared with the sensor depth there (median of a small window). Fitted robustly:
+1/z_true = a/z_sensor + b (z in m; stereo error = disparity gain + offset, so a pure scale fitted at one distance
+would be wrong nearer/farther). If the board covered too narrow a range of distances (< --depth-min-span), b is
+fixed at 0 (pure scale) and `model` says so. Applied by scene_process.py via aina.scene_io.correct_depth.
+    depth_correction  a, b (1/m), model, n, z_range_m (5-95 %), err_mm {before, after}: median |z_sensor - z_true|,
+                      and bias_mm_before (signed median), ratio_at_m {z: z_sensor/z_true per the fit}
 """
 import argparse
 import json
@@ -236,6 +247,87 @@ def draw_check(cam, rgb, T_world_cam, det, obj_all, T_flat):
     return cv2.resize(out, (out.shape[1] // 2, out.shape[0] // 2))
 
 
+# ----------------------------------------------------------------------------- depth correction
+def sample_board_depth(cam, samples, win=4):
+    """samples: {frame index: (corners uv (n,2), calibrated z (n,))}. Sensor depth (median of the valid pixels in a
+    (2*win+1)^2 window) at each corner. Returns (z_true, z_sensor) in m, only corners with enough valid depth."""
+    W, H = cam.size
+    zt, zs = [], []
+    idxs = sorted(samples)
+    for i, d in zip(idxs, cam.depths(idxs)):
+        for (u, v), z in zip(*samples[i]):
+            u, v = int(round(u)), int(round(v))
+            if not (win <= u < W - win and win <= v < H - win):
+                continue
+            patch = d[v - win:v + win + 1, u - win:u + win + 1]
+            good = patch[patch > 0]
+            if len(good) >= patch.size // 2:
+                zt.append(z)
+                zs.append(np.median(good) / 1000.0)
+    return np.array(zt), np.array(zs)
+
+
+def fit_depth_correction(zt, zs, min_span):
+    """Robust fit of 1/zt = a/zs + b. Returns (correction dict or None, inlier mask)."""
+    from aina.scene_io import correct_depth
+    keep = np.isfinite(zs) & (zs > 0.15) & (np.abs(zs / zt - 1) < 0.25)   # wrong pixels (board edge, hand)
+    if keep.sum() < 50:
+        return None, keep
+    span = float(np.percentile(zt[keep], 95) - np.percentile(zt[keep], 5))
+    affine = span >= min_span
+    x, y = 1.0 / zs[keep], zt[keep]
+
+    def res(p):
+        a, b = (p[0], p[1]) if affine else (p[0], 0.0)
+        return y - 1.0 / (a * x + b)                     # metres
+    sol = least_squares(res, [1.0, 0.0] if affine else [1.0], loss="soft_l1", f_scale=0.005)
+    a, b = (float(sol.x[0]), float(sol.x[1])) if affine else (float(sol.x[0]), 0.0)
+    corr = {"a": a, "b": b}
+    # inliers after the fit (for the statistics): within 3x the robust spread
+    r = zt - correct_depth(zs, corr)
+    mad = 1.4826 * np.median(np.abs(r[keep] - np.median(r[keep])))
+    keep &= np.abs(r) < max(3 * mad, 0.005)
+    zc = correct_depth(zs[keep], corr)
+    lo, hi = np.percentile(zt[keep], [5, 95])
+    ratio = {f"{z:.2f}": round(float(a / (1 / z - b) / z), 4) for z in np.round(np.linspace(lo, hi, 3), 2)}
+    corr.update({
+        "model": "1/z = a/z_sensor + b" if affine else
+                 f"1/z = a/z_sensor (pure scale: board distances span only {span * 100:.0f} cm)",
+        "n": int(keep.sum()),
+        "z_range_m": [round(float(lo), 3), round(float(hi), 3)],
+        "bias_mm_before": round(float(np.median(zs[keep] - zt[keep])) * 1000, 1),
+        "err_mm": {"before": round(float(np.median(np.abs(zs[keep] - zt[keep]))) * 1000, 1),
+                   "after": round(float(np.median(np.abs(zc - zt[keep]))) * 1000, 1)},
+        "ratio_at_m": ratio,
+    })
+    return corr, keep
+
+
+def plot_depth_fit(path, fits):
+    """fits: {cam: (zt, zs, corr, keep)} -> scatter of the depth error vs calibrated distance, before/after."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from aina.scene_io import correct_depth
+    fig, axes = plt.subplots(1, len(fits), figsize=(7 * len(fits), 5), squeeze=False)
+    for ax, (c, (zt, zs, corr, keep)) in zip(axes[0], fits.items()):
+        ax.scatter(zt[~keep], (zs[~keep] - zt[~keep]) * 1000, s=2, c="lightgray", label="rejected")
+        ax.scatter(zt[keep], (zs[keep] - zt[keep]) * 1000, s=2, c="tab:red", alpha=0.4, label="raw sensor")
+        if corr:
+            ax.scatter(zt[keep], (correct_depth(zs[keep], corr) - zt[keep]) * 1000, s=2, c="tab:blue", alpha=0.4,
+                       label=f"corrected (a={corr['a']:.4f}, b={corr['b']:.4f}/m)")
+            zz = np.linspace(zt[keep].min(), zt[keep].max(), 50)
+            ax.plot(zz, (corr["a"] / (1 / zz - corr["b"]) - zz) * 1000, "k-", lw=1, label="fit")
+        ax.axhline(0, color="k", lw=0.5)
+        ax.set(xlabel="calibrated depth of the board corner (m)", ylabel="sensor - calibrated (mm)",
+               title=c + (f": median |err| {corr['err_mm']['before']} -> {corr['err_mm']['after']} mm" if corr else ""),
+               ylim=(-80, 120))
+        ax.legend(fontsize=8, markerscale=4)
+    fig.tight_layout()
+    fig.savefig(path, dpi=100)
+    plt.close(fig)
+
+
 # ----------------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -258,6 +350,9 @@ def main():
                     help="the board lies flat and still during the first FLAT_S seconds (default 2)")
     ap.add_argument("--stride", type=int, default=2, help="use every Nth frame (default 2)")
     ap.add_argument("--max-dt", type=float, default=0.010, help="max capture time gap of paired frames (s)")
+    ap.add_argument("--depth-min-span", type=float, default=0.15,
+                    help="board distances (5-95 %%) must span this many m to fit the depth offset b; else pure "
+                         "scale (default 0.15)")
     args = ap.parse_args()
 
     spec = dict(BOARD)
@@ -317,6 +412,7 @@ def main():
 
     # observations: frame key = frame index on the reference camera's timeline
     obs, flat_keys, T_world_board0, pairs = [], set(), {}, []
+    frame_of = {}                                        # (frame key, cam) -> that camera's frame index
     for k, i_ref in enumerate(pairing[ref]):
         idx = {c: int(pairing[c][k]) for c in cams}
         seen = {c: i for c, i in idx.items() if i >= 0 and i in dets[c]}
@@ -332,6 +428,7 @@ def main():
             T_world_board0[k] = T_world_cam0[c0] @ dets[c0][seen[c0]][2]
         for c, i in seen.items():
             obs.append((k, c, dets[c][i][0], dets[c][i][1]))
+            frame_of[(k, c)] = i
         if len(seen) >= 2:
             cs = list(cams)[:2]
             if all(c in seen for c in cs):
@@ -339,8 +436,9 @@ def main():
     if len(cams) == 1:   # single camera: the flat frames alone
         obs = [(i, ref, dets[ref][i][0], dets[ref][i][1]) for i in flat_by_cam[ref]]
         flat_keys = set(flat_by_cam[ref])
+        frame_of = {(i, ref): i for i in flat_keys}
     print(f"  joint refinement: {len(obs)} observations, {len(flat_keys)} flat + {len(T_world_board0)} moving frames")
-    T_world_cam, _, rms = refine(cams, obs, T_world_cam0, T_world_board0, flat_keys, obj_all, T_flat)
+    T_world_cam, T_world_board, rms = refine(cams, obs, T_world_cam0, T_world_board0, flat_keys, obj_all, T_flat)
     for c in cams:
         d = np.linalg.norm(T_world_cam[c][:3, 3] - T_world_cam0[c][:3, 3]) * 1000
         print(f"  {c}: reprojection RMS {rms[c]:.2f} px, moved {d:.1f} mm from the flat-frame estimate, "
@@ -360,6 +458,28 @@ def main():
             print(f"  WARNING: only {len(pairs)} frames where both cameras see the board while it moves: move it "
                   "slowly through the overlap of both views for a better camera<->camera estimate")
 
+    # depth correction: sensor depth vs calibrated depth of every observed corner
+    fits, depth_corr = {}, {}
+    for c, cam in cams.items():
+        T_cw = inv(T_world_cam[c])
+        samples = {}
+        for k, cc, ids, uv in obs:
+            if cc != c:
+                continue
+            P = transform(T_cw @ T_world_board.get(k, T_flat), obj_all[ids])
+            samples[frame_of[(k, c)]] = (uv, P[:, 2])
+        zt, zs = sample_board_depth(cam, samples)
+        corr, keep = fit_depth_correction(zt, zs, args.depth_min_span) if len(zt) else (None, np.zeros(0, bool))
+        fits[c], depth_corr[c] = (zt, zs, corr, keep), corr
+        if corr is None:
+            print(f"  {c}: depth correction: too few corners with sensor depth ({len(zt)}), none stored")
+            continue
+        print(f"  {c}: depth correction {corr['model']}: a={corr['a']:.4f} b={corr['b']:.4f}/m over "
+              f"{corr['z_range_m'][0]}-{corr['z_range_m'][1]} m, n={corr['n']}; sensor/true "
+              + ", ".join(f"{r} at {z} m" for z, r in corr["ratio_at_m"].items())
+              + f"; median |err| {corr['err_mm']['before']} -> {corr['err_mm']['after']} mm")
+    plot_depth_fit(os.path.join(rec.dir, "depth_fit.png"), fits)
+
     out = {
         "world": "table frame: ChArUco board flat on the table at the start of the clip; origin = top-left "
                  "chessboard corner, x along the rows, y towards the board's top edge, z up; metres",
@@ -368,7 +488,8 @@ def main():
         "flat_s": args.flat_s,
         "cameras": {c: {"T_world_cam": T_world_cam[c].tolist(), "K": cams[c].K.tolist(),
                         "dist": cams[c].dist.tolist(), "size": list(cams[c].size), "rms_px": round(rms[c], 3),
-                        "n_obs": sum(1 for o in obs if o[1] == c)} for c in cams},
+                        "n_obs": sum(1 for o in obs if o[1] == c), "depth_correction": depth_corr[c]}
+                    for c in cams},
         "T_base_world": None,
         "checks": checks,
     }
@@ -382,7 +503,7 @@ def main():
     h = min(im.shape[0] for im in imgs)
     cv2.imwrite(os.path.join(rec.dir, "calib_check.jpg"),
                 np.hstack([cv2.resize(im, (int(im.shape[1] * h / im.shape[0]), h)) for im in imgs]))
-    print(f"wrote {path} and calib_check.jpg")
+    print(f"wrote {path}, calib_check.jpg and depth_fit.png")
 
 
 if __name__ == "__main__":

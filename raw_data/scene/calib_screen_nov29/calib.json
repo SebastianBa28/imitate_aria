@@ -4,7 +4,7 @@
   "squares_x": 10,
   "squares_y": 5,
   "square_mm": 25.0,
-  "marker_mm": 17.5,
+  "marker_mm": 18.0,
   "dictionary": "DICT_6X6_250",
   "z_mm": 3.0
  },
@@ -14,22 +14,22 @@
   "oak": {
    "T_world_cam": [
     [
-     -0.8413017582447642,
-     0.34295847739119345,
-     -0.41784068059462853,
-     0.4941887731288286
+     -0.8412520333775105,
+     0.3428750492743057,
+     -0.41800923066763307,
+     0.4943437001356824
     ],
     [
-     0.5405301479092485,
-     0.5248496178153872,
-     -0.6575409020587594,
-     0.3961016002244836
+     0.540609414526105,
+     0.5248501937377962,
+     -0.657475273344283,
+     0.39604743496944783
     ],
     [
-     -0.006205705074691731,
-     -0.7790458019041983,
-     -0.6269363027931709,
-     0.5562332815789651
+     -0.006039641044464333,
+     -0.7790821360540492,
+     -0.6268927723442933,
+     0.5562009608896394
     ],
     [
      0.0,
@@ -75,28 +75,28 @@
     1920,
     1080
    ],
-   "rms_px": 0.191,
-   "n_obs": 816
+   "rms_px": 0.189,
+   "n_obs": 814
   },
   "oak_1": {
    "T_world_cam": [
     [
-     -0.009728575257594407,
-     -0.7622737186244083,
-     0.6471816844735132,
-     -0.3912089347229365
+     -0.009807983489568795,
+     -0.7624849541968559,
+     0.646931602322291,
+     -0.3910217583683465
     ],
     [
-     -0.9999112601862982,
-     0.013306381279485247,
-     0.0006418488094989128,
-     -0.06894270426389876
+     -0.9999097879775978,
+     0.013416018900691773,
+     0.0006529498078921003,
+     -0.06895584469939316
     ],
     [
-     -0.009100910729515355,
-     -0.6471180094169545,
-     -0.7623355267283113,
-     0.6291042091980259
+     -0.009177111008574212,
+     -0.6468668371931543,
+     -0.7625477529789604,
+     0.6293143180829764
     ],
     [
      0.0,
@@ -142,28 +142,28 @@
     1920,
     1080
    ],
-   "rms_px": 0.195,
-   "n_obs": 816
+   "rms_px": 0.191,
+   "n_obs": 814
   }
  },
  "T_base_world": [
   [
-   -0.010007231377799153,
-   -0.9999497685765645,
-   -0.0005618218814132066,
-   0.4252272490757891
+   -0.010064417685268346,
+   -0.9999491690710158,
+   -0.0006056160842183641,
+   0.42523390726306454
   ],
   [
-   0.9999426381789834,
-   -0.010005011715742104,
-   -0.0038236229184450193,
-   -0.13477581726566726
+   0.9999411376385487,
+   -0.010061878201762162,
+   -0.004059540020459476,
+   -0.1347943724826059
   ],
   [
-   0.0038178098179174457,
-   -0.0006000535335333368,
-   0.9999925321040908,
-   -0.008197779785140465
+   0.0040532400349925545,
+   -0.0006464373426014805,
+   0.999991576646514,
+   -0.008264175246573358
   ],
   [
    0.0,
@@ -175,12 +175,11 @@
  "checks": {
   "baseline_m": 1.0027,
   "triangulation": {
-   "n": 8209,
-   "mean_mm": 0.06,
+   "n": 8618,
+   "mean_mm": 0.05,
    "p95_mm": 0.14
   }
  },
- "note": "Board shown on a laptop screen lying on the table (surface 3 mm above it), square size set by ruler to ~25 mm: scale is approximate. Sensor depth reads 4-8 % farther (oak 1.077, oak_1 1.042 on the table), partly depth bias since the cameras disagree. Check: tape-measure the oak<->oak_1 colour-lens distance (calibrated 1.00 m); if it differs, rerun scene_calib.py with --square-mm 25*measured/1.00. T_base_world (scene_handeye.py, handeye_nov29_1 + _2, 80 mm tag not measured) is provisional: ~1-2 cm, limited by the camera<->camera calibration (per-session solves differ by 22 mm / 0.5 deg).",
  "handeye": {
   "base_frame": [
    "world"
@@ -197,22 +196,22 @@
   "T_ee_tag": {
    "shared": [
     [
-     -0.018757571480901788,
-     -0.9997558456911632,
-     -0.011679148876780948,
-     0.0028692109788240093
+     -0.018668946700599615,
+     -0.9997583244784587,
+     -0.011608749506952978,
+     0.0028724639282401484
     ],
     [
-     0.9996576428787393,
-     -0.018540050144567312,
-     -0.018462491022608777,
-     0.004665580786986869
+     0.9996587276596198,
+     -0.018452370969363155,
+     -0.018491571581645074,
+     0.0046633604520344004
     ],
     [
-     0.01824145132005236,
-     -0.012021461932064811,
-     0.9997613384737151,
-     -0.0008191313162229373
+     0.018272893669046254,
+     -0.011950005926107907,
+     0.9997616209453759,
+     -0.0008008666229000097
     ],
     [
      0.0,
@@ -226,26 +225,26 @@
    "n": 36,
    "rms_px": 9.18,
    "pos_mm_median": 4.9,
-   "pos_mm_max": 11.6,
+   "pos_mm_max": 11.5,
    "rot_deg_median": 1.27,
-   "rot_deg_max": 1.66
+   "rot_deg_max": 1.67
   },
   "residuals_by_session": {
    "handeye_nov29_1": {
     "n": 18,
-    "rms_px": 7.42,
+    "rms_px": 7.43,
     "pos_mm_median": 4.0,
     "pos_mm_max": 6.5,
     "rot_deg_median": 1.29,
-    "rot_deg_max": 1.66
+    "rot_deg_max": 1.67
    },
    "handeye_nov29_2": {
     "n": 18,
     "rms_px": 10.65,
     "pos_mm_median": 5.7,
-    "pos_mm_max": 11.6,
+    "pos_mm_max": 11.5,
     "rot_deg_median": 1.27,
-    "rot_deg_max": 1.44
+    "rot_deg_max": 1.45
    }
   },
   "per_observation": [
@@ -253,7 +252,7 @@
     "session": "handeye_nov29_1",
     "pose": 0,
     "cam": "oak_1",
-    "rms_px": 8.51,
+    "rms_px": 8.52,
     "pos_mm": 4.8,
     "rot_deg": 1.49
    },
@@ -261,7 +260,7 @@
     "session": "handeye_nov29_1",
     "pose": 1,
     "cam": "oak_1",
-    "rms_px": 7.89,
+    "rms_px": 7.97,
     "pos_mm": 5.3,
     "rot_deg": 1.34
    },
@@ -269,7 +268,7 @@
     "session": "handeye_nov29_1",
     "pose": 2,
     "cam": "oak_1",
-    "rms_px": 3.15,
+    "rms_px": 3.16,
     "pos_mm": 1.7,
     "rot_deg": 1.27
    },
@@ -277,23 +276,23 @@
     "session": "handeye_nov29_1",
     "pose": 3,
     "cam": "oak_1",
-    "rms_px": 10.49,
+    "rms_px": 10.46,
     "pos_mm": 4.2,
-    "rot_deg": 1.31
+    "rot_deg": 1.32
    },
    {
     "session": "handeye_nov29_1",
     "pose": 4,
     "cam": "oak_1",
-    "rms_px": 7.75,
+    "rms_px": 7.76,
     "pos_mm": 6.5,
-    "rot_deg": 1.11
+    "rot_deg": 1.12
    },
    {
     "session": "handeye_nov29_1",
     "pose": 5,
     "cam": "oak_1",
-    "rms_px": 4.96,
+    "rms_px": 4.97,
     "pos_mm": 1.7,
     "rot_deg": 1.13
    },
@@ -301,23 +300,23 @@
     "session": "handeye_nov29_1",
     "pose": 6,
     "cam": "oak_1",
-    "rms_px": 13.48,
+    "rms_px": 13.45,
     "pos_mm": 5.5,
-    "rot_deg": 0.86
+    "rot_deg": 0.87
    },
    {
     "session": "handeye_nov29_1",
     "pose": 7,
     "cam": "oak_1",
-    "rms_px": 7.95,
+    "rms_px": 7.99,
     "pos_mm": 3.1,
-    "rot_deg": 1.4
+    "rot_deg": 1.41
    },
    {
     "session": "handeye_nov29_1",
     "pose": 8,
     "cam": "oak_1",
-    "rms_px": 10.01,
+    "rms_px": 10.04,
     "pos_mm": 3.8,
     "rot_deg": 1.38
    },
@@ -325,7 +324,7 @@
     "session": "handeye_nov29_1",
     "pose": 9,
     "cam": "oak_1",
-    "rms_px": 9.35,
+    "rms_px": 9.36,
     "pos_mm": 3.5,
     "rot_deg": 1.52
    },
@@ -333,7 +332,7 @@
     "session": "handeye_nov29_1",
     "pose": 10,
     "cam": "oak_1",
-    "rms_px": 1.63,
+    "rms_px": 1.65,
     "pos_mm": 1.1,
     "rot_deg": 0.72
    },
@@ -341,7 +340,7 @@
     "session": "handeye_nov29_1",
     "pose": 11,
     "cam": "oak_1",
-    "rms_px": 3.53,
+    "rms_px": 3.55,
     "pos_mm": 6.0,
     "rot_deg": 0.33
    },
@@ -349,7 +348,7 @@
     "session": "handeye_nov29_1",
     "pose": 12,
     "cam": "oak_1",
-    "rms_px": 7.79,
+    "rms_px": 7.8,
     "pos_mm": 3.9,
     "rot_deg": 0.93
    },
@@ -357,9 +356,9 @@
     "session": "handeye_nov29_1",
     "pose": 13,
     "cam": "oak_1",
-    "rms_px": 8.06,
+    "rms_px": 8.08,
     "pos_mm": 6.3,
-    "rot_deg": 1.14
+    "rot_deg": 1.15
    },
    {
     "session": "handeye_nov29_1",
@@ -373,17 +372,17 @@
     "session": "handeye_nov29_1",
     "pose": 15,
     "cam": "oak_1",
-    "rms_px": 2.62,
+    "rms_px": 2.64,
     "pos_mm": 5.1,
-    "rot_deg": 1.66
+    "rot_deg": 1.67
    },
    {
     "session": "handeye_nov29_1",
     "pose": 16,
     "cam": "oak_1",
-    "rms_px": 4.68,
+    "rms_px": 4.69,
     "pos_mm": 2.0,
-    "rot_deg": 1.43
+    "rot_deg": 1.44
    },
    {
     "session": "handeye_nov29_1",
@@ -391,15 +390,15 @@
     "cam": "oak_1",
     "rms_px": 5.83,
     "pos_mm": 3.5,
-    "rot_deg": 1.24
+    "rot_deg": 1.25
    },
    {
     "session": "handeye_nov29_2",
     "pose": 0,
     "cam": "oak",
-    "rms_px": 3.74,
+    "rms_px": 3.73,
     "pos_mm": 6.7,
-    "rot_deg": 1.44
+    "rot_deg": 1.45
    },
    {
     "session": "handeye_nov29_2",
@@ -407,13 +406,13 @@
     "cam": "oak",
     "rms_px": 7.62,
     "pos_mm": 5.1,
-    "rot_deg": 1.37
+    "rot_deg": 1.38
    },
    {
     "session": "handeye_nov29_2",
     "pose": 2,
     "cam": "oak",
-    "rms_px": 19.2,
+    "rms_px": 19.22,
     "pos_mm": 5.5,
     "rot_deg": 1.26
    },
@@ -421,9 +420,9 @@
     "session": "handeye_nov29_2",
     "pose": 3,
     "cam": "oak",
-    "rms_px": 10.77,
+    "rms_px": 10.79,
     "pos_mm": 5.8,
-    "rot_deg": 1.31
+    "rot_deg": 1.3
    },
    {
     "session": "handeye_nov29_2",
@@ -431,15 +430,15 @@
     "cam": "oak",
     "rms_px": 10.15,
     "pos_mm": 3.6,
-    "rot_deg": 1.37
+    "rot_deg": 1.36
    },
    {
     "session": "handeye_nov29_2",
     "pose": 5,
     "cam": "oak",
-    "rms_px": 7.2,
-    "pos_mm": 4.2,
-    "rot_deg": 1.08
+    "rms_px": 7.23,
+    "pos_mm": 4.3,
+    "rot_deg": 1.07
    },
    {
     "session": "handeye_nov29_2",
@@ -454,54 +453,54 @@
     "pose": 7,
     "cam": "oak",
     "rms_px": 8.22,
-    "pos_mm": 8.3,
+    "pos_mm": 8.2,
     "rot_deg": 1.3
    },
    {
     "session": "handeye_nov29_2",
     "pose": 8,
     "cam": "oak",
-    "rms_px": 9.73,
-    "pos_mm": 11.6,
+    "rms_px": 9.71,
+    "pos_mm": 11.5,
     "rot_deg": 1.3
    },
    {
     "session": "handeye_nov29_2",
     "pose": 9,
     "cam": "oak",
-    "rms_px": 7.45,
-    "pos_mm": 6.2,
+    "rms_px": 7.44,
+    "pos_mm": 6.1,
     "rot_deg": 1.28
    },
    {
     "session": "handeye_nov29_2",
     "pose": 10,
     "cam": "oak",
-    "rms_px": 6.84,
+    "rms_px": 6.82,
     "pos_mm": 2.6,
-    "rot_deg": 1.24
+    "rot_deg": 1.25
    },
    {
     "session": "handeye_nov29_2",
     "pose": 11,
     "cam": "oak",
-    "rms_px": 8.5,
-    "pos_mm": 4.1,
+    "rms_px": 8.52,
+    "pos_mm": 4.2,
     "rot_deg": 1.25
    },
    {
     "session": "handeye_nov29_2",
     "pose": 12,
     "cam": "oak",
-    "rms_px": 7.18,
-    "pos_mm": 2.8,
-    "rot_deg": 1.1
+    "rms_px": 7.2,
+    "pos_mm": 2.7,
+    "rot_deg": 1.11
    },
    {
     "session": "handeye_nov29_2",
     "pose": 13,
     "cam": "oak",
-    "rms_px": 7.33,
+    "rms_px": 7.35,
     "pos_mm": 2.1,
     "rot_deg": 0.96
    },
@@ -509,7 +508,7 @@
     "session": "handeye_nov29_2",
     "pose": 14,
     "cam": "oak",
-    "rms_px": 3.27,
+    "rms_px": 3.28,
     "pos_mm": 6.9,
     "rot_deg": 0.95
    },
@@ -517,7 +516,7 @@
     "session": "handeye_nov29_2",
     "pose": 15,
     "cam": "oak",
-    "rms_px": 21.79,
+    "rms_px": 21.81,
     "pos_mm": 7.6,
     "rot_deg": 1.43
    },
@@ -525,7 +524,7 @@
     "session": "handeye_nov29_2",
     "pose": 16,
     "cam": "oak",
-    "rms_px": 3.9,
+    "rms_px": 3.92,
     "pos_mm": 4.6,
     "rot_deg": 1.44
    },
@@ -539,16 +538,17 @@
    }
   ],
   "scale_check": {
-   "s": 1.019,
+   "s": 1.01901,
    "square_mm_implied": 25.475,
    "residuals": {
     "n": 36,
-    "rms_px": 4.81,
+    "rms_px": 4.82,
     "pos_mm_median": 6.2,
     "pos_mm_max": 16.9,
     "rot_deg_median": 1.21,
     "rot_deg_max": 1.61
    }
   }
- }
+ },
+ "note": "Board shown on a laptop screen lying on the table (surface 3 mm above it), square size set by ruler to ~25 mm: scale is approximate. Sensor depth reads 4-8 % farther (oak 1.077, oak_1 1.042 on the table), partly depth bias since the cameras disagree. Check: tape-measure the oak<->oak_1 colour-lens distance (calibrated 1.00 m); if it differs, rerun scene_calib.py with --square-mm 25*measured/1.00. T_base_world (scene_handeye.py, handeye_nov29_1 + _2, 80 mm tag not measured) is provisional: ~1-2 cm, limited by the camera<->camera calibration (per-session solves differ by 22 mm / 0.5 deg). Re-solved 2026-11-30 with the correct 18 mm marker (was 17.5): cameras moved <0.3 mm / 0.02 deg, hand-eye unchanged."
 }

@@ -7,7 +7,8 @@ Per camera:
   1. Grounding DINO box + SAM 2 mask per object on the first frame (same PROMPTS as the Aria pipeline)
   2. N_POINTS[k] // n_cameras points per object, tracked with CoTracker3 through the clip
   3. lifted to 3D with that camera's own aligned sensor depth (median in a LIFT_RADIUS window), then into the
-     world with T_world_cam. Both cameras' points are concatenated per object (same slot count as Aria).
+     world with T_world_cam. The sensor depth is first corrected to the calibration with the camera's
+     depth_correction from calib.json (1/z = a/z_sensor + b, see scene_calib.py; --no-depth-correction: raw). Both cameras' points are concatenated per object (same slot count as Aria).
 Hands (WiLoR on every frame of every camera, see aina/hands_wilor.py):
   both cameras see a hand -> its 21 keypoints are triangulated (DLT on undistorted pixels), kept if they
   reproject within --max-reproj px; otherwise -> the best single view, placed metrically from the hand's size
@@ -31,10 +32,10 @@ Output, in --out-dir/<demo>/ (default output/scene/<demo>/), NaN = missing:
                      hand_kp2d (C,T,2,21,2) raw WiLoR keypoints (OpenPose order), hand_conf (C,T,2)
     per camera (C):  cameras, T_world_cam (C,4,4), K (C,3,3), boxes0_<cam>, masks0_<cam>
     per object (K):  object_names, n_points (dataset point slots per object)
-    metadata:        source="scene", recording, calib_file, fps, start, stride, frame_hw (per camera, (C,2)),
+    metadata:        source="scene", recording, calib_file, depth_correction (JSON {cam: {a, b} or null}), fps, start, stride, frame_hw (per camera, (C,2)),
                      videos (JSON {dataset feature: file}), seg_files
   <demo>_<cam>_rgb.mp4 / _overlay.mp4 / _depth.mp4   per camera, frame t = row t (overlay: tracked points of that
-                     camera + the fused hands reprojected; depth: sensor depth, turbo, red = near)
+                     camera + the fused hands reprojected; depth: raw sensor depth, turbo, red = near)
   <demo>_<cam>_seg.jpg   first frame with the boxes and masks
 """
 import argparse
@@ -190,8 +191,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("recording", help="demo folder (record_cams.py, raw or packed)")
     ap.add_argument("--calib", default=None,
-                    help="calib.json (default: the same day's calibration clip next to the demo); 'none' = no "
+                    help="calib.json (default: the clip named by \"calib\" in the demo's session.json, else the same "
+                         "day's calibration clip next to the demo); 'none' = no "
                          "calibration, one camera only, in its own camera frame")
+    ap.add_argument("--no-depth-correction", dest="depth_correction", action="store_false",
+                    help="use the raw sensor depth even if calib.json has a depth_correction")
     ap.add_argument("--cams", default=None, help="comma-separated cameras to use (default: all in the calibration)")
     ap.add_argument("--ref", default=None, help="camera whose timeline defines the frames (default: oak if used)")
     ap.add_argument("--stride", type=int, default=3, help="every Nth reference frame (default 3: 30 -> 10 Hz)")
@@ -243,6 +247,16 @@ def main():
     if not cam_ids:
         sys.exit(f"no usable camera (recording has {list(rec.cams)})")
     cams = {c: rec.cams[c] for c in cam_ids}
+    depth_corr = {}
+    for c in cam_ids:
+        corr = calib["cameras"][c].get("depth_correction") if calib and args.depth_correction else None
+        cams[c].depth_corr = {"a": corr["a"], "b": corr["b"]} if corr else None
+        depth_corr[c] = cams[c].depth_corr
+        if corr:
+            print(f"  {c}: depth correction a={corr['a']:.4f} b={corr['b']:.4f}/m (sensor/true "
+                  + ", ".join(f"{r} at {z} m" for z, r in corr["ratio_at_m"].items()) + ")")
+        elif calib and args.depth_correction:
+            print(f"  {c}: WARNING no depth_correction in the calibration (re-run scene_calib.py): raw sensor depth")
     ref = args.ref or ("oak" if "oak" in cam_ids else cam_ids[0])
 
     writer = None
@@ -356,6 +370,7 @@ def main():
         K=np.stack([cams[c].K for c in cam_ids]),
         object_names=np.array(names), n_points=np.array([N_POINTS[prompts.index(p)] for p in names], np.int32),
         source=np.array("scene"), recording=np.array(rec.dir), calib_file=np.array(str(args.calib)),
+        depth_correction=np.array(json.dumps(depth_corr)),
         fps=np.float64(fps), start=np.int32(args.start), stride=np.int32(args.stride),
         frame_hw=np.array(frame_hw, np.int32), videos=np.array(json.dumps(videos)), seg_files=np.array(seg_files),
         **extra,

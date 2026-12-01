@@ -6,7 +6,9 @@ import torch
 from aina.overlay import OVERLAY_COLORS
 
 
-def boxes_grounding_dino(rgb, prompts, device, box_thr):
+def boxes_grounding_dino(rgb, prompts, device, box_thr, max_area=None):
+    """Best-scoring box per prompt. max_area (fraction of the image): skip larger boxes; a hand over the cardboard
+    box makes Grounding DINO box the whole table, while the real box is usually the next candidate."""
     from PIL import Image
     from transformers import AutoModelForZeroShotObjectDetection, AutoProcessor
 
@@ -29,9 +31,18 @@ def boxes_grounding_dino(rgb, prompts, device, box_thr):
         if len(res["boxes"]) == 0:
             print(f"  Grounding DINO: nothing for '{p}' (lower --box-thr or pick another start frame with --start)")
             continue
-        k = int(res["scores"].argmax())
-        b = res["boxes"][k].cpu().numpy().tolist()
-        print(f"  '{p}': box {[round(v) for v in b]} score {float(res['scores'][k]):.2f}")
+        scores, cand = res["scores"].cpu().numpy(), res["boxes"].cpu().numpy()
+        if max_area is not None:
+            area = (cand[:, 2] - cand[:, 0]) * (cand[:, 3] - cand[:, 1]) / (img.size[0] * img.size[1])
+            for s_, a_ in zip(scores[area > max_area], area[area > max_area]):
+                print(f"  '{p}': skipped a box covering {a_:.0%} of the frame (score {s_:.2f}, --box-max-area)")
+            scores, cand = scores[area <= max_area], cand[area <= max_area]
+            if not len(scores):
+                print(f"  Grounding DINO: only oversized boxes for '{p}' (pick another start frame with --start)")
+                continue
+        k = int(scores.argmax())
+        b = cand[k].tolist()
+        print(f"  '{p}': box {[round(v) for v in b]} score {float(scores[k]):.2f}")
         boxes.append((p, b))
     del model
     torch.cuda.empty_cache()

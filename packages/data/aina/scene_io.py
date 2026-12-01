@@ -9,6 +9,9 @@ Recording folder (one per demo or calibration clip):
 Depth is aligned to colour (same pixel = same point), in millimetres along the optical axis.
 Frame i of colour/depth = row i of frames.csv. Cameras are not hardware-synced: pair by t_capture_s.
 OAK colour is distorted (OpenCV rational model, 14 coeffs); RealSense colour has zero coefficients.
+
+Depth correction: a camera's `depth_corr` (calib.json cameras.<cam>.depth_correction, fitted by scene_calib.py)
+is applied in depth_to_points: 1/z = a/z_sensor + b (z in m). The raw depth images are never changed.
 """
 import csv
 import glob
@@ -49,6 +52,7 @@ class SceneCamera:
             if not (n_c == n_d == len(self.t)):
                 print(f"  WARNING {self.id}: {n_c} colour / {n_d} depth images, {len(self.t)} rows in frames.csv")
         self._rays = None
+        self.depth_corr = None        # {"a", "b"} from calib.json, set by the caller (scene_process.py)
 
     def __len__(self):
         return len(self.t)
@@ -92,8 +96,12 @@ class SceneCamera:
         return self._rays
 
     def depth_to_points(self, depth_mm, z_range=(0.15, 3.0)):
-        """uint16 depth image -> (H,W,3) points in the camera frame (m), NaN where no depth / out of range."""
+        """uint16 depth image -> (H,W,3) points in the camera frame (m), NaN where no depth / out of range.
+        Applies self.depth_corr if set."""
         z = depth_mm.astype(np.float64) / 1000.0
+        z[z <= 0] = np.nan
+        if self.depth_corr is not None:
+            z = correct_depth(z, self.depth_corr)
         z[(z < z_range[0]) | (z > z_range[1])] = np.nan
         r = self.rays()
         return np.stack([r[..., 0] * z, r[..., 1] * z, z], -1)
@@ -107,6 +115,12 @@ class SceneCamera:
             uv, _ = cv2.projectPoints(P[ok], np.zeros(3), np.zeros(3), self.K, self.dist)
             out[ok] = uv.reshape(-1, 2)
         return out
+
+
+def correct_depth(z, corr):
+    """Sensor depth z (m, any shape) -> calibrated depth: 1/z_true = a/z + b (stereo error is a disparity offset
+    and gain, so the correction is affine in inverse depth). NaN stays NaN."""
+    return 1.0 / (corr["a"] / z + corr["b"])
 
 
 def _decode(path, idxs, fmt):
@@ -172,12 +186,19 @@ def load_calib(path):
 
 
 def find_calib(rec_dir):
-    """The calib.json of a calibration clip (folder name starting with 'calib', same parent folder, already
-    solved by scene_calib.py) from the same day: the latest one recorded before this demo, else the first one
-    after it. None if there is none."""
+    """The calib.json for a demo. If its session.json has "calib" (a calibration clip folder name next to the demo,
+    e.g. "calib_nov30_1"), that one. Otherwise the calibration clip (folder name starting with 'calib', same parent
+    folder, already solved by scene_calib.py) from the same day: the latest one recorded before this demo, else the
+    first one after it. None if there is none."""
     parent = os.path.dirname(os.path.abspath(rec_dir))
     with open(os.path.join(rec_dir, "session.json")) as f:
-        started = json.load(f)["started"]
+        session = json.load(f)
+    started = session["started"]
+    if session.get("calib"):
+        cj = os.path.join(parent, session["calib"], "calib.json")
+        if not os.path.isfile(cj):
+            raise FileNotFoundError(f"{rec_dir}/session.json names calib {session['calib']!r}, but {cj} does not exist")
+        return cj
     before, after = None, None
     for d in glob.glob(os.path.join(parent, "calib*")):
         cj, sj = os.path.join(d, "calib.json"), os.path.join(d, "session.json")

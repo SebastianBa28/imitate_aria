@@ -21,8 +21,20 @@ Point slots are fixed per object: object k always owns slots [sum(n_points[:k]),
 Slots an episode could not fill (small or missing mask) stay 0 / invalid. The layout is written to
 meta/objects.json: {"object_names": [...], "n_points": [...], "point_object_id": [N ints]}.
 meta/sources.json lists the recording (vrs stem) of every episode, so a recording is never added twice.
-All 3D data stays in the frame its pipeline produced: the raw VIO world frame of each Aria recording, or
-the calibrated table frame for in-scene episodes (keep the two kinds in separate datasets).
+Frame (log.py flags; the npz files are never changed, the transforms are applied while writing):
+    native (default)  the frame each pipeline produced: the raw VIO world frame of each Aria recording, or the
+                      calibrated table frame of an in-scene episode
+    --align           Aria episodes moved by the T_ref_world in their <stem>_align.json (align.py) into the in-scene
+                      reference demo's table frame; in-scene episodes are accepted if processed with that demo's
+                      calib.json (same table frame)
+    --robot-frame     the robot base frame: T_base_world from calib.json (scene_handeye.py) applied on top: in-scene
+                      episodes use their own calib.json, Aria episodes T_base_world of their reference demo's
+                      calib.json composed with T_ref_world. Refused without T_base_world or (Aria) an alignment.
+Re-calibrating or re-aligning therefore only means rebuilding the dataset.
+--trim cuts each episode after the right hand last was in the workspace (trim_end: within TRIM["radius_m"] of the
+objects' start centroid in xy and not below the table): the walk to the PC that stops the recording is not a skill.
+meta/settings.json records frame and trim (plus the table calib for aligned datasets); an episode written with other
+settings is refused. Datasets from before it count as {"frame": "native", "trim": null}.
 """
 import glob
 import json
@@ -30,6 +42,8 @@ import os
 
 import cv2
 import numpy as np
+
+from aina.geometry import transform
 
 DEFAULT_REPO_ID = "SebastianBa28/imitate-aria"
 DEFAULT_ROOT = os.path.join("datasets", "imitate-aria")
@@ -107,6 +121,17 @@ def read_video(path):
     return frames
 
 
+def letterbox(img, hw):
+    """Scale img to fit (h, w) keeping its aspect ratio, padded with black."""
+    h, w = hw
+    s = min(h / img.shape[0], w / img.shape[1])
+    nh, nw = round(img.shape[0] * s), round(img.shape[1] * s)
+    out = np.zeros((h, w, 3), img.dtype)
+    y, x = (h - nh) // 2, (w - nw) // 2
+    out[y:y + nh, x:x + nw] = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+    return out
+
+
 def episode_fps(d):
     return int(round(float(d["fps"])))
 
@@ -148,13 +173,49 @@ def place_points(arr, obj_id, names_ep, names_ds, n_points):
     return out, filled
 
 
-def episode_arrays(d, names_ds, n_points):
-    """Per-frame arrays for one episode, NaN-free, in world coordinates, points in the dataset's slots."""
-    joints = d["hand_landmarks_world"][:, RIGHT, list(HAND_JOINTS.values())].astype(np.float32)  # (T,8,3), NaN without a pose
+def load_calib_base(calib_path, what):
+    """T_base_world (4,4) from a calib.json (scene_handeye.py); EpisodeError if missing."""
+    if not calib_path or not os.path.isfile(calib_path):
+        raise EpisodeError(f"{what}: calib.json {calib_path!r} not found")
+    with open(calib_path) as f:
+        c = json.load(f)
+    if c.get("T_base_world") is None:
+        raise EpisodeError(f"{what}: {calib_path} has no T_base_world (run scene_handeye.py)")
+    return np.asarray(c["T_base_world"], np.float64)
+
+
+TRIM = {"radius_m": 0.45, "below_table_m": 0.03, "start_frames": 5}
+
+
+def trim_end(d, p=TRIM):
+    """Number of frames to keep: up to the last frame where the right wrist is tracked, within p["radius_m"] (xy) of
+    the objects' centroid over the first frames, and not more than p["below_table_m"] below the table (5th percentile
+    of the start object heights). Frame-independent (needs z up: Aria VIO and table frames both are)."""
+    W = d["hand_landmarks_world"][:, RIGHT, 5].astype(np.float64)
+    P = d["points_world"][: p["start_frames"]].reshape(-1, 3).astype(np.float64)
+    P = P[np.isfinite(P).all(1)]
+    if not len(P):
+        return len(W)
+    c, table_z = np.median(P, 0), np.percentile(P[:, 2], 5)
+    with np.errstate(invalid="ignore"):
+        near = (np.linalg.norm(W[:, :2] - c[:2], axis=1) <= p["radius_m"]) & (W[:, 2] >= table_z - p["below_table_m"])
+    idx = np.nonzero(near)[0]
+    return int(idx[-1]) + 1 if len(idx) else len(W)
+
+
+def episode_arrays(d, names_ds, n_points, T=None):
+    """Per-frame arrays for one episode, NaN-free, in world coordinates (or moved by T (4,4) first), points in the
+    dataset's slots."""
+    joints = d["hand_landmarks_world"][:, RIGHT, list(HAND_JOINTS.values())].astype(np.float64)  # (T,8,3), NaN without a pose
+    points_world = d["points_world"].astype(np.float64)
+    if T is not None:
+        joints = transform(T, joints.reshape(-1, 3)).reshape(joints.shape)
+        points_world = transform(T, points_world.reshape(-1, 3)).reshape(points_world.shape)
+    joints = joints.astype(np.float32)
     tips_valid = np.isfinite(joints).all((1, 2))                                # (T,)
     tips = np.where(tips_valid[:, None, None], joints, 0.0).reshape(len(joints), -1).astype(np.float32)
     names_ep = [str(x) for x in d["object_names"]]
-    pts, filled = place_points(d["points_world"].astype(np.float32), d["obj_id"], names_ep, names_ds, n_points)
+    pts, filled = place_points(points_world.astype(np.float32), d["obj_id"], names_ep, names_ds, n_points)
     pts_valid = np.isfinite(pts).all(2) & filled                                # (T,N)
     nxt = np.r_[np.arange(1, len(tips)), len(tips) - 1]                         # t+1, last frame repeats
     return dict(
@@ -189,8 +250,11 @@ class EpisodeWriter:
         w.push(private=True)            # optional, after closing
     """
 
-    def __init__(self, root=DEFAULT_ROOT, repo_id=DEFAULT_REPO_ID, task=None):
-        self.root, self.repo_id, self.task = root, repo_id, task
+    def __init__(self, root=DEFAULT_ROOT, repo_id=DEFAULT_REPO_ID, task=None, align=False, robot_frame=False,
+                 trim=False, scene_cam=None):
+        self.root, self.repo_id, self.task, self.scene_cam = root, repo_id, task, scene_cam
+        self.mode = "robot" if robot_frame else ("aligned" if align else "native")
+        self.want = {"frame": self.mode, "trim": dict(TRIM) if trim else None}
         self.ds = None
         self.meta_dir = os.path.join(root, "meta")
         self.sources = self._read_json("sources.json", [])
@@ -199,6 +263,13 @@ class EpisodeWriter:
             raise EpisodeError(f"{root} has no meta/objects.json; rebuild it with log.py --overwrite")
         if self.objects is not None and "n_points" not in self.objects:
             raise EpisodeError(f"{root} was built with the old point layout; rebuild it with log.py --overwrite")
+        legacy = {"frame": "native", "trim": None}
+        self.settings = self._read_json("settings.json", legacy if self.objects is not None else None)
+        if self.settings is not None:
+            have = {k: self.settings.get(k) for k in self.want}
+            if have != self.want:
+                raise EpisodeError(f"{root} was written with {have}, these episodes would be {self.want}: use the same "
+                                   "flags (--align / --robot-frame / --trim) or another --repo-id/--root")
 
     def _read_json(self, name, default):
         path = os.path.join(self.meta_dir, name)
@@ -216,7 +287,28 @@ class EpisodeWriter:
     def __contains__(self, stem):
         return stem in self.sources
 
-    def _open(self, d, vids):
+    def _transform(self, npz_path, d):
+        """(T (4,4) or None, table calib.json this episode's table frame belongs to, or None) for self.mode."""
+        if self.mode == "native":
+            return None, None
+        if str(d.get("source", "")) == "scene":
+            calib = os.path.abspath(str(d["calib_file"])) if str(d["calib_file"]) != "none" else None
+            if calib is None:
+                raise EpisodeError(f"{npz_path}: processed with --calib none (no table frame)")
+            if self.mode == "robot":
+                return load_calib_base(calib, npz_path), calib
+            return None, calib
+        path = npz_path[: -len("_aina.npz")] + "_align.json"
+        if not os.path.isfile(path):
+            raise EpisodeError(f"{npz_path}: no {os.path.basename(path)} (run align.py on it first)")
+        with open(path) as f:
+            a = json.load(f)
+        T, calib = np.asarray(a["T_ref_world"], np.float64), os.path.abspath(a["ref_calib"])
+        if self.mode == "robot":
+            T = load_calib_base(calib, f"{npz_path} (reference {a['ref']})") @ T
+        return T, calib
+
+    def _open(self, d, vids, calib):
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         if self.objects is None:  # new dataset: settings come from this first episode
@@ -229,13 +321,33 @@ class EpisodeWriter:
             self.objects = {"object_names": lay["names"], "n_points": lay["n_points"],
                             "point_object_id": point_object_id(lay["n_points"]).tolist()}
             self._write_json("objects.json", self.objects)
+            self.settings = dict(self.want, **({"table_calib": calib} if self.mode == "aligned" else {}))
+            self._write_json("settings.json", self.settings)
             print(f"  created dataset {self.root}: {episode_fps(d)} fps, objects {lay['names']}, "
-                  f"{sum(lay['n_points'])} point slots")
+                  f"{sum(lay['n_points'])} point slots, settings {self.settings}")
         else:
             self.ds = LeRobotDataset.resume(repo_id=self.repo_id, root=self.root)
 
-    def _check(self, npz_path, d, vids):
-        """Raise EpisodeError if the episode does not match the dataset's fps / video sizes / objects."""
+    def _scene_as_aria(self, npz_path, d, vids):
+        """An in-scene episode going into an Aria dataset: one camera (scene_cam, default the first) stands in for
+        the Aria videos, letterboxed to the dataset's frame sizes. Returns vids unchanged otherwise."""
+        ds_videos = {k for k, v in self.ds.features.items() if v["dtype"] == "video"}
+        if str(d.get("source", "")) != "scene" or set(vids) == ds_videos or ds_videos != set(VIDEOS):
+            return vids, False
+        cams = [str(c) for c in d["cameras"]]
+        cam = self.scene_cam or cams[0]
+        if cam not in cams:
+            raise EpisodeError(f"{npz_path}: no camera {cam!r} (has {cams})")
+        own = {"observation.images.rgb": f"observation.images.{cam}", "debug.overlay": f"debug.overlay_{cam}",
+               "debug.depth": f"debug.depth_{cam}"}
+        print(f"  {stem_of(npz_path)}: in-scene episode, camera {cam} as the Aria videos (letterboxed)")
+        return {feat: vids[own[feat]] for feat in VIDEOS}, True
+
+    def _check(self, npz_path, d, vids, calib, fitted=False):
+        """Raise EpisodeError if the episode does not match the dataset's fps / video sizes / objects / frame."""
+        if self.mode == "aligned" and self.settings.get("table_calib") not in (None, calib):
+            raise EpisodeError(f"{npz_path}: table frame of {calib}, the dataset is in the one of "
+                               f"{self.settings['table_calib']} (another reference demo / calibration)")
         if tuple(self.ds.features["observation.state"]["shape"]) != (STATE_DIM,):
             raise EpisodeError(f"{self.root} stores {self.ds.features['observation.state']['shape']} hand values per "
                                f"frame, this code writes {STATE_DIM} ({', '.join(HAND_JOINTS)}): rebuild the dataset")
@@ -248,6 +360,8 @@ class EpisodeWriter:
                                "in-scene episodes, or different camera sets, go into separate datasets)")
         for feat, path in vids.items():
             want = tuple(self.ds.features[feat]["shape"][:2])
+            if fitted:
+                continue
             if video_hw(path) != want:
                 raise EpisodeError(f"{npz_path}: {feat} is {video_hw(path)}, the dataset has {want} "
                                    "(--video-width / STEREO_SIZE must be the same for all recordings)")
@@ -263,20 +377,28 @@ class EpisodeWriter:
             print(f"  {stem}: already in {self.root}, skipped")
             return False
         d = np.load(npz_path)
+        T_frame, calib = self._transform(npz_path, d)
         vids = episode_videos(npz_path, d)
         if self.ds is None:
-            self._open(d, vids)
-        self._check(npz_path, d, vids)
+            self._open(d, vids, calib)
+        vids, fitted = self._scene_as_aria(npz_path, d, vids)
+        self._check(npz_path, d, vids, calib, fitted)
 
         names = self.objects["object_names"]
-        a = episode_arrays(d, names, self.objects["n_points"])
         T = len(d["rgb_ts"])
+        n = trim_end(d, self.want["trim"]) if self.want["trim"] else T
+        if n < 2:
+            raise EpisodeError(f"{npz_path}: only {n} frames left after trimming")
+        a = {k: v[:n] for k, v in episode_arrays(d, names, self.objects["n_points"], T_frame).items()}
+        a["action"][-1], a["action_valid"][-1] = a["state"][-1], a["state_valid"][-1]   # last frame repeats
         videos = {feat: read_video(path) for feat, path in vids.items()}
+        if fitted:
+            videos = {feat: [letterbox(f, self.ds.features[feat]["shape"][:2]) for f in v] for feat, v in videos.items()}
         bad = {feat: len(v) for feat, v in videos.items() if len(v) != T}
         if bad:
             raise EpisodeError(f"{npz_path}: npz has {T} frames, but the videos have {bad}")
         task = self.task or default_task(names)
-        for t in range(T):
+        for t in range(n):
             self.ds.add_frame({
                 "task": task,
                 **{feat: v[t] for feat, v in videos.items()},
@@ -290,7 +412,8 @@ class EpisodeWriter:
         self.ds.save_episode()
         self.sources.append(stem)
         self._write_json("sources.json", self.sources)
-        print(f"  episode {len(self.sources) - 1}: {stem}  ({T} frames)  -> {self.root}")
+        print(f"  episode {len(self.sources) - 1}: {stem}  ({n} frames" + (f", trimmed from {T}" if n < T else "")
+              + f")  -> {self.root}")
         return True
 
     def close(self):
@@ -304,11 +427,16 @@ class EpisodeWriter:
         self.close()
 
     def push(self, private=True):
-        from lerobot.datasets.lerobot_dataset import LeRobotDataset
+        push_dataset(self.root, self.repo_id, private)
 
-        ds = LeRobotDataset(self.repo_id, root=self.root)
-        ds.push_to_hub(private=private)
-        print(f"pushed to https://huggingface.co/datasets/{self.repo_id}  ({'private' if private else 'public'})")
+
+def push_dataset(root, repo_id, private=True):
+    """Upload a local dataset as it is (no settings check: whatever frame / trim it was written with)."""
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    ds = LeRobotDataset(repo_id, root=root)
+    ds.push_to_hub(private=private)
+    print(f"pushed to https://huggingface.co/datasets/{repo_id}  ({'private' if private else 'public'})")
 
 
 def check_hub_login():

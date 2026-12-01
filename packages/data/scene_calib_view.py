@@ -12,9 +12,10 @@ Uses one frame of the calibration clip (default 0: board flat on the table). Wri
     cross_reproj.jpg   each camera's image with the other camera's depth points drawn on it (coloured by height)
     calib_fused_{bycam,rgb}.ply   with --ply: the raw fused cloud for an interactive viewer
 
-Depth bias: OAK stereo depth (IR projector off) can read a few % far. Per camera, the ratio sensor depth /
-calibrated depth is measured on the table plane (world z = 0) away from the board and divided out for the
-"corrected" views; it is printed and shown in the titles. A bias explains a per-camera table offset below
+Depth bias: OAK stereo depth reads a few % far. "Corrected" views use the camera's depth_correction from
+calib.json (scene_calib.py, fitted on the board corners) when present, else the ratio sensor depth / calibrated
+depth measured on the table plane (world z = 0) away from the board, divided out. The table ratio is printed
+for the raw and the corrected depth (corrected ~1.000 = the stored correction also fits the table). A bias explains a per-camera table offset below
 z = 0 in the raw view; an offset left after correction, or clouds that do not overlap, is calibration error.
 Also printed: nearest-neighbour distance and residual ICP shift between the first two cameras' clouds.
 """
@@ -28,7 +29,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from aina.geometry import inv, transform
-from aina.scene_io import SceneRecording, load_calib
+from aina.scene_io import SceneRecording, correct_depth, load_calib
 import scene_calib as sc
 
 PALETTE = [(0.12, 0.47, 0.71), (1.0, 0.5, 0.05), (0.17, 0.63, 0.17), (0.84, 0.15, 0.16)]
@@ -72,18 +73,27 @@ def main():
     board_r = np.linalg.norm(outline[0, :2] - outline[2, :2]) / 2 + 0.1   # board half-diagonal + 10 cm
     lo, hi = board_c - 0.6, board_c + 0.6
 
-    raw, clouds, cclouds, bias = {}, {}, {}, {}
+    raw, clouds, cclouds, bias, corr_txt = {}, {}, {}, {}, {}
     for c in cam_ids:
         cam, T = rec.cams[c], cal["cameras"][c]["T_world_cam"]
         P = cam.depth_to_points(next(cam.depths([args.frame])), z_range=(0.2, 2.5))
         rgb = cam.color(args.frame)
-        raw[c] = (P, rgb)
         bias[c] = table_bias(cam, P, T, board_c, board_r)
+        corr = cal["cameras"][c].get("depth_correction")
+        if corr:
+            Pc = P * (correct_depth(P[..., 2], corr) / P[..., 2])[..., None]
+            corr_txt[c] = f"{c} stored fit"
+            print(f"{c}: table depth ratio raw {bias[c]:.3f}, with the stored correction "
+                  f"{table_bias(cam, Pc, T, board_c, board_r):.3f}")
+        else:
+            Pc = P / bias[c]
+            corr_txt[c] = f"{c} /{bias[c]:.3f}"
+        raw[c] = (P, rgb, Pc)
         ok = np.isfinite(P).all(-1)
         ok[::2] = False
         ok[:, ::2] = False                                   # subsample 4x
-        for dst, k in ((clouds, 1.0), (cclouds, 1.0 / bias[c])):
-            Pw = transform(T, P[ok] * k)
+        for dst, Q in ((clouds, P), (cclouds, Pc)):
+            Pw = transform(T, Q[ok])
             keep = (np.abs(Pw[:, :2] - board_c) < 1.2).all(1) & (Pw[:, 2] > -0.3) & (Pw[:, 2] < 0.8)
             dst[c] = (Pw[keep], rgb[ok][keep] / 255.0)
     print("depth bias (sensor / calibrated, on the table): " + ", ".join(f"{c} {b:.3f}" for c, b in bias.items()))
@@ -116,9 +126,8 @@ def main():
         ax.set_box_aspect((1.2, 1.2, 0.9))
         ax.view_init(*view)
 
-    btxt = ", ".join(f"{c} {b:.3f}" for c, b in bias.items())
     cloud_panel(1, clouds, "raw sensor depth, coloured by camera", (25, -60))
-    cloud_panel(2, cclouds, f"depth / per-camera bias ({btxt})", (25, -60))
+    cloud_panel(2, cclouds, "corrected depth (" + ", ".join(corr_txt.values()) + ")", (25, -60))
     cloud_panel(3, cclouds, "corrected, side view along y (table edge-on)", (0, -90))
 
     ax = fig.add_subplot(2, 2, 4)
@@ -158,11 +167,11 @@ def main():
         tiles = []
         for c_img, c_pts in ((a, b), (b, a)):
             img = cv2.cvtColor(raw[c_img][1], cv2.COLOR_RGB2BGR)
-            P = raw[c_pts][0]
+            P = raw[c_pts][2]
             ok = np.isfinite(P).all(-1)
             ok[np.arange(ok.shape[0]) % 3 != 0] = False
             ok[:, np.arange(ok.shape[1]) % 3 != 0] = False
-            Pw = transform(cal["cameras"][c_pts]["T_world_cam"], P[ok] / bias[c_pts])
+            Pw = transform(cal["cameras"][c_pts]["T_world_cam"], P[ok])
             Pw = Pw[(np.abs(Pw[:, :2] - board_c) < 1.0).all(1) & (Pw[:, 2] > -0.05) & (Pw[:, 2] < 0.5)]
             uv = rec.cams[c_img].project(transform(inv(cal["cameras"][c_img]["T_world_cam"]), Pw))
             cc = cv2.applyColorMap(np.clip(Pw[:, 2] / 0.3 * 255, 0, 255).astype(np.uint8).reshape(-1, 1),
