@@ -6,8 +6,7 @@ import time
 
 import pytest
 
-from deploy.components import (CAMERA_ENV, HAND_ENV, OAK_ENV, PROFILE_ENV, ROBOT_DOMAIN_ID, components, domain_refusal,
-                               is_live, monitored, station_selection)
+from deploy.components import components, is_live
 from deploy.station.supervisor import Spec, Supervisor
 
 
@@ -191,84 +190,19 @@ def test_children_die_when_the_station_is_killed(tmp_path):
 
 
 # --- components ---------------------------------------------------------------------------
-def test_mock_profile_components():
-    comps = components("mock")
-    assert [c.name for c in comps] == ["arm", "hand", "camera", "oak", "policy"]
-    hand = comps[1]
+def test_components():
+    comps = components()
+    assert [c.name for c in comps] == ["hand", "cameras", "policy"]   # the arm runs on the NUC
+    hand = comps[0]
     assert hand.label == "hand_node"
-    assert hand.argv("py") == ["py", "-m", "deploy.nodes.hand_node", "--ros-args",
-                               "-p", "mock:=true", "-p", "calibrate:=false"]
-    assert comps[2].module == "deploy.nodes.mock_camera" and comps[2].title == "Main camera (simulated)"
-    titles = {c.name: c.title for c in components("real", labels={"camera": "Side", "oak": "Back"})}
-    assert titles["camera"] == "Side camera (OAK)" and titles["oak"] == "Back camera (OAK)"
-    assert [c.name for c in components("mock", policy=False)] == ["arm", "hand", "camera", "oak"]
+    assert hand.argv("py") == ["py", "-m", "deploy.nodes.hand_node", "--ros-args", "-p", "calibrate:=false"]
+    assert comps[1].module == "deploy.nodes.oak_node"
+    assert components(calibrate=True)[0].params == ("calibrate:=true",)
+    assert [c.name for c in components(policy=False)] == ["hand", "cameras"]
 
 
-def test_real_profile_components_and_overrides():
-    comps = {c.name: c for c in components("real", hand="mock", calibrate=True)}
-    assert "arm" not in comps   # the real arm runs on the NUC
-    assert comps["hand"].params == ("mock:=true", "calibrate:=true")
-    cam = comps["camera"]   # the main camera is an OAK on the CAMERA_* topics
-    assert cam.module == "deploy.nodes.oak_node" and cam.label == "oak_camera"
-    assert cam.argv("py") == ["py", "-m", "deploy.nodes.oak_node", "--ros-args",
-                              "-p", "camera:=camera", "-r", "__node:=oak_camera"]
-    with pytest.raises(ValueError):
-        components("sim")
-    with pytest.raises(ValueError):
-        components("mock", camera="fake")
-    with pytest.raises(ValueError):
-        components("mock", camera="off")   # only the OAK can be left out
-
-
-def test_oak_component():
-    mock = {c.name: c for c in components("mock")}["oak"]
-    assert mock.module == "deploy.nodes.mock_camera" and mock.label == "mock_oak" and not mock.requires
-    assert mock.argv("py") == ["py", "-m", "deploy.nodes.mock_camera", "--ros-args",
-                               "-p", "camera:=oak", "-r", "__node:=mock_oak"]
-    real = {c.name: c for c in components("real")}["oak"]
-    assert real.module == "deploy.nodes.oak_node" and real.requires == ("depthai",) and real.argv("py")[-1] == "deploy.nodes.oak_node"
-    assert {c.name: c for c in components("mock", oak="real")}["oak"].module == "deploy.nodes.oak_node"
-    assert "oak" not in {c.name for c in components("real", oak="off")}
-    with pytest.raises(ValueError):
-        components("real", oak="d435")
-
-
-def test_domain_refusal_and_liveness():
-    assert domain_refusal("mock", ROBOT_DOMAIN_ID)
-    assert domain_refusal("mock", "0") is None
-    assert domain_refusal("real", ROBOT_DOMAIN_ID) is None
+def test_liveness():
     assert is_live({"age_s": 0.1})
     assert not is_live({"age_s": 10.0})
     assert not is_live({"age_s": None})
     assert not is_live(None)
-
-
-def test_real_hardware_needs_confirmation_and_drivers():
-    comps = {c.name: c for c in components("real")}
-    assert comps["hand"].confirm and comps["hand"].requires == ("orca_core",)
-    assert comps["camera"].requires == ("depthai",) and not comps["camera"].confirm
-    assert comps["oak"].requires == ("depthai",) and not comps["oak"].confirm
-    assert not comps["policy"].confirm
-    mock = {c.name: c for c in components("real", hand="mock", camera="mock")}
-    assert not mock["hand"].confirm and not mock["hand"].requires and not mock["camera"].requires
-    assert all(not c.confirm and not c.requires for c in components("mock"))
-    assert components("mock")[0].missing_modules() == []
-    from deploy.components import Component
-    assert Component("x", "m", "X", "/t", requires=("no_such_module_xyz",)).missing_modules() == ["no_such_module_xyz"]
-
-
-def test_real_profile_monitors_the_arm_without_starting_it():
-    assert monitored("mock") == []
-    (arm,) = monitored("real")
-    assert arm.name == "arm" and not arm.managed and arm.label == "multipanda_ros2 on the NUC"
-    assert "arm" not in {c.name for c in components("real")}
-
-
-def test_station_selection_from_env():
-    assert station_selection({}) == ("mock", None, None, None)
-    assert station_selection({PROFILE_ENV: " Real ", HAND_ENV: "mock", CAMERA_ENV: ""}) == ("real", "mock", None, None)
-    assert station_selection({PROFILE_ENV: "real", OAK_ENV: "off"}) == ("real", None, None, "off")
-    with pytest.raises(ValueError):
-        station_selection({PROFILE_ENV: "sim"})
-    with pytest.raises(ValueError):
-        station_selection({PROFILE_ENV: "real", HAND_ENV: "orca"})

@@ -1,19 +1,19 @@
 // Station dashboard. Talks to deploy.station.server:
 //   GET /api/config, POST /api/command, POST /api/process, WS /ws (JSON snapshot/tick + binary JPEG: 1 byte channel, then the image)
+//   Channels ("<camera>.color" / "<camera>.depth") come from config.camera.channels; the byte is the index.
 import { TimeChart, cssColor, fmt } from "./chart.js";
 import { SkeletonView, boxLines, chainFrames, dist, gridLines, pos, prepareChain, zAxis } from "./skeleton.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = 180 / Math.PI;
-const CHANNELS = ["color", "depth", "oak_color", "oak_depth"];   // byte 0 of a binary message (server CHANNELS);
-// color/depth = main camera (config.camera), oak_* = second camera (config.oak)
+let CHANNELS = [];   // byte 0 of a binary message -> channel (server CHANNELS, from /api/config camera.channels)
+const camId = (ch) => `cam-${ch.replace(".", "-")}`;   // "oak_1.depth" -> "cam-oak_1-depth" (index.html ids)
 // name -> [title, unit, smallest y range shown (keeps noise from filling the plot)]
 const METRIC_NAMES = {
   latency_ms: ["Policy latency", "ms", 10],
   loop_hz: ["Loop rate", "Hz", 4],
   "obs_age_ms.hand": ["Hand obs. age", "ms", 20],
   "obs_age_ms.arm": ["Arm obs. age", "ms", 20],
-  "obs_age_ms.color": ["Main camera obs. age", "ms", 20],
   hand_clip_deg: ["Hand clipped", "deg", 2],
   arm_clip_mm: ["Arm clipped", "mm", 2],
 };
@@ -31,7 +31,7 @@ const state = {
   windowS: 30,
   paused: false,
   pausedAt: null,
-  cam: { view: "color", which: "main", frames: Object.fromEntries(CHANNELS.map((c) => [c, []])), urls: {} },
+  cam: { view: "color", which: "both", frames: {}, urls: {} },
   charts: { metrics: new Map() },
   events: [],
   procs: [],                 // supervisor status rows (see deploy/station/supervisor.py)
@@ -148,7 +148,7 @@ function setupControls() {
 }
 
 // --- policy panel ---------------------------------------------------------------------------
-const POLICY_TONE = { idle: "muted", running: "good", manual: "good", homing: "warning", fault: "critical" };
+const POLICY_TONE = { idle: "muted", running: "good", homing: "warning", fault: "critical" };
 
 function renderPolicy() {
   const p = state.policy || {};
@@ -181,7 +181,7 @@ function renderPolicy() {
   msg.dataset.level = status === "fault" ? "error" : refused ? "warn" : "info";
 
   const idle = status === "idle", fault = status === "fault";
-  const moving = status === "running" || status === "homing" || status === "manual";
+  const moving = status === "running" || status === "homing";
   const enable = { start: idle || fault, home: idle || fault, stop: moving, reset: known, preview: idle, live: idle };
   document.querySelectorAll("[data-policy]").forEach((b) => {
     const cmd = b.dataset.policy;
@@ -189,13 +189,12 @@ function renderPolicy() {
     if (cmd === "preview" || cmd === "live") b.setAttribute("aria-pressed", String(p.mode === cmd));
   });
   $("mode-hint").textContent = fault ? "Fault: press Reset before changing mode." :
-    status === "manual" ? "Manual mode: press Stop to change mode." :
     moving ? "Stop the policy to change mode." : "Mode only changes while the policy is idle.";
   document.querySelectorAll("[data-hand]").forEach((b) => { b.disabled = !state.connected; });
 }
 
 // --- processes ------------------------------------------------------------------------------
-const POLICY_ACTIVE = ["running", "manual", "homing"];
+const POLICY_ACTIVE = ["running", "homing"];
 
 async function sendProcess(name, action) {
   const out = $("proc-result");
@@ -419,7 +418,9 @@ function syncMetricCharts() {
   const box = $("metrics");
   for (const name of names) {
     if (state.charts.metrics.has(name)) continue;
-    const [title, unit, minSpan] = METRIC_NAMES[name] || [name.startsWith("policy.") ? `policy: ${name.slice(7)}` : name, "", 1];
+    const [title, unit, minSpan] = METRIC_NAMES[name] ||
+      (name.startsWith("obs_age_ms.") ? [`${state.config.camera.labels[name.slice(11)] || name.slice(11)} camera obs. age`, "ms", 20] :
+       [name.startsWith("policy.") ? `policy: ${name.slice(7)}` : name, "", 1]);
     const el = document.createElement("div");
     el.className = "chart";
     const chart = new TimeChart(el, {
@@ -641,9 +642,9 @@ function drawArm() {
   const lag = c && measured ? armLag(measured, m ? m.t : now) : null;
   $("arm-lag").textContent = !c ? "–" : !lag ? "settled" : lag.behind ? "> 3 s / off path" : `${Math.round(lag.s * 1000)} ms`;
   $("arm-cmd-age").textContent = ageText(c?.t);
-  $("arm-hint").textContent = !q && !m ? "No arm data: is the arm controller (or the simulated arm) running?"
+  $("arm-hint").textContent = !q && !m ? "No arm data: is the arm controller running?"
     : !q ? `No joint angles on ${state.config.kinematics.arm.topic}: showing the end effector only.`
-    : !c ? "No commands yet: they are sent in Live (policy) or manual mode. Drag to rotate, double-click to reset."
+    : !c ? "No commands yet: they are sent while a policy runs in Live. Drag to rotate, double-click to reset."
     : "Drag to rotate, double-click to reset.";
 }
 
@@ -706,7 +707,7 @@ function onFrame(buf) {
   if (!ch) return;
   const blob = new Blob([bytes.subarray(1)], { type: "image/jpeg" });
   const url = URL.createObjectURL(blob);
-  const img = $(`cam-${ch}`);
+  const img = $(camId(ch));
   const old = state.cam.urls[ch];
   img.onload = () => { if (old) URL.revokeObjectURL(old); };
   img.src = url;
@@ -720,7 +721,7 @@ function renderCameraRates() {
   for (const ch of CHANNELS) {
     const f = state.cam.frames[ch];
     while (f.length && f[0] < performance.now() - 2000) f.shift();
-    const el = $(`cam-${ch}-rate`);
+    const el = $(`${camId(ch)}-rate`);
     if (!state.cam.urls[ch]) el.textContent = "no frames";
     else if (!f.length) el.textContent = "stale (no frame for 2 s)";
     else el.textContent = `${(f.length / 2).toFixed(0)} fps shown`;
@@ -847,18 +848,14 @@ async function main() {
   const [near, far] = c.camera.depth_range_mm;
   document.querySelectorAll(".depth-near").forEach((el) => { el.textContent = `${(near / 1000).toFixed(2)} m`; });
   document.querySelectorAll(".depth-far").forEach((el) => { el.textContent = `${(far / 1000).toFixed(1)} m`; });
-  // camera names from station.yaml (camera.label / oak.label)
-  const label = (cls, text) => document.querySelectorAll(`.${cls}`).forEach((el) => { el.textContent = text; });
-  label("cam-label-main", c.camera.label);
-  $("cam-color").alt = `${c.camera.label} colour`;
-  $("cam-depth").alt = `${c.camera.label} depth`;
-  if (c.oak) {
-    label("cam-label-oak", c.oak.label);
-    $("cam-oak_color").alt = `${c.oak.label} colour`;
-    $("cam-oak_depth").alt = `${c.oak.label} depth`;
-  } else {   // no second camera in this profile (IMITATE_STATION_OAK=off): main camera only
-    $("cam-which").hidden = true;
-    document.querySelector(".cams").dataset.which = "main";
+  // camera channels and names from /api/config (contract.CAMERAS, station.yaml cameras.label)
+  CHANNELS = c.camera.channels;
+  for (const ch of CHANNELS) state.cam.frames[ch] = [];
+  for (const cam of c.camera.names) {
+    const name = c.camera.labels[cam] || cam;
+    document.querySelectorAll(`.cam-label-${cam}`).forEach((el) => { el.textContent = name; });
+    $(`${camId(cam + ".color")}`).alt = `${name} colour`;
+    $(`${camId(cam + ".depth")}`).alt = `${name} depth`;
   }
   buildProcesses();
   buildRobot();

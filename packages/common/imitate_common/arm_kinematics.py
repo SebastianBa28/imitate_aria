@@ -4,7 +4,7 @@ Joint vectors are 7 values in rad, in contract.ARM_JOINT_NAMES order. Poses are 
 frame (contract.ARM_FRAME). The flange (right_link8) is what the controller publishes as the end-effector pose.
 
 The dashboard does the same FK in the browser from `chain_json` (packages/dashboard/web/skeleton.js);
-the IK here is only for the simulated arm (deploy/nodes/mock_arm.py), which has no joints of its own.
+the IK here was written for the simulated arm (deleted with the other mocks); nothing uses it for control.
 """
 from pathlib import Path
 

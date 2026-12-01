@@ -1,26 +1,25 @@
 # Robot side: ROS 2 nodes, policy runner, deployment dashboard
 
-Separate environment from the rest of the repo: [pixi](https://pixi.sh) with ROS 2 Jazzy from RoboStack,
-for the Ubuntu dev box (`linux-64`) and the Apple Silicon Mac at the robot (`osx-arm64`).
+Separate environment from the rest of the repo: [pixi](https://pixi.sh) with ROS 2 Jazzy from RoboStack
+(`linux-64`; the station runs on the Ubuntu laptop with the NVIDIA GPU).
 
 ```bash
 curl -fsSL https://pixi.sh/install.sh | bash      # once
 cd packages/deploy
 pixi run test                 # unit tests
-pixi run mock                 # simulated hand + arm + camera, demo policy, dashboard at http://127.0.0.1:8000
-pixi run -e hw real           # real ORCA hand + RealSense; start the Franka controller on its machine first
+pixi run -e hw real           # ORCA hand + 2 OAK cameras + policy node + dashboard at http://127.0.0.1:8000
+                              # start the Franka controller on the NUC first
 ```
-First time on the robot Mac: run the checks in [spike/README.md](spike/README.md).
 
 ## What runs
 
-| Node | Real | Mock | Topics |
-|---|---|---|---|
-| `hand_node` | ORCA v2 via orca_core | first-order lag | in `/right/hand/command`, out `/right/hand/joint_states` (100 Hz), services `/right/hand/estop`, `/right/hand/set_torque` |
-| camera | `realsense_node` (pyrealsense2) | `mock_camera` (video or pattern) | `/camera/color/image_raw`, `/camera/depth/image_raw` (mm, aligned), `/camera/color/camera_info` |
-| arm | external Franka controller | `mock_arm` | in `/right/arm/end_effector_pose_cmd`, out `/right/arm/end_effector_pose` (frame `world`) |
-| `policy_node` | plugin from `station.yaml` | `DemoPolicy` | see below |
-| station | `deploy.station.server` | same | dashboard + API, port 8000 |
+| Node | What | Topics |
+|---|---|---|
+| `hand_node` | ORCA v2 via orca_core | in `/right/hand/command`, out `/right/hand/joint_states` (100 Hz), services `/right/hand/estop`, `/right/hand/set_torque` |
+| `oak_node` | both OAK-D Pro cameras `oak`, `oak_1` (depthai 2.x) | per camera `/<cam>/color/image_raw` (960x540 rgb8), `/<cam>/depth/image_raw` (mm, aligned to colour), `/<cam>/color/camera_info` |
+| arm | external Franka controller (NUC) | in `/right/arm/end_effector_pose_cmd`, out `/right/arm/end_effector_pose` (frame `world`) |
+| `policy_node` | plugin from `station.yaml` (default `DemoPolicy`) | see below |
+| station | `deploy.station.server` | dashboard + API, port 8000 |
 
 Names live in `packages/common/imitate_common/contract.py`; rates, limits and paths in `config/station.yaml`.
 
@@ -36,20 +35,13 @@ stops the policy and releases the hand. To open it from another machine set `sta
 ROS transport: `config/fastdds.xml` (set by pixi on activation) enlarges Fast DDS's shared-memory segment.
 With the default one, 640x480 camera frames arrived at ~5 Hz instead of 30.
 
-## Manual control (no policy)
+## Safety limits
 
-The dashboard's **Manual control** card moves the robot without a trained policy: hand joint sliders and
-arm jog buttons (+/-x, y, z in 0.5-5 cm steps, plus Hold). It runs through `policy_node` (status `manual`),
-so the same rules apply as for a policy: Preview shows the targets without moving anything, Live sends
-them; targets are clamped to the hand's ranges of motion and `arm.workspace`; and the motion is
-the arm is rate-limited by the `manual:` limits in `config/station.yaml` (2 cm/s). Hand sliders go straight to
-the hand with no speed limit (`hand.max_step_deg` and `manual.hand_max_step_deg` are `null`, as in rwr_system):
-only the ranges of motion are enforced.
-Targets start at the measured pose (nothing jumps on entering), the arm keeps its orientation, and manual
-refuses to start if the arm is outside the workspace. Exit with Stop / Exit manual; Esc is the E-stop.
+The hand has no speed limit (`hand.max_step_deg: null`, as in rwr_system; the motors run current-based
+position control, which limits force): only its ranges of motion are enforced.
 
 In Live, an arm command is never more than `arm.max_lead_m` (2 cm) ahead of the measured pose, so a
-lagging or blocked arm cannot wind up commands (the rule rwr_system's arm init uses). Start/Home/Manual
+lagging or blocked arm cannot wind up commands (the rule rwr_system's arm init uses). Start/Home
 in Live refuse when no arm controller subscribes to `/right/arm/end_effector_pose_cmd`, or when the
 arm reports its pose in a frame other than `world`.
 
@@ -62,19 +54,19 @@ down (quaternion `[1, 0, 0, 0]`), and its own arm init moves at 2 mm per 10 Hz s
 limits of its own: `arm.workspace` here is the only box.
 
 The controller is multipanda_ros2 in Docker on the NUC (172.16.0.254): ROS 2 Humble, CycloneDDS,
-`ROS_DOMAIN_ID=7`. The pixi tasks set the domain (7 for `real`, `real-arm` and `spike-ping`, 0 for `mock`;
-the launch file refuses `profile:=mock` on domain 7), and `config/station_env.sh` restricts Fast DDS to this
+`ROS_DOMAIN_ID=7`. The `real` task sets that domain, and `config/station_env.sh` restricts Fast DDS to this
 machine's 172.16.0.x address (`ROBOT_NET_PREFIX` to change it): with Wi-Fi and docker interfaces also up,
 no pose data arrived from the controller. Fast DDS here and CycloneDDS there interoperate.
 
 1. Start the Franka controller (Franka Desk: unlock, activate FCI; NUC: `./run`, `franka_bringup`), then
-   `pixi run -e hw spike-ping arm`: `OK: ~30 Hz, frame 'world', position x y z`.
+   `ROS_DOMAIN_ID=7 pixi run -e hw ros2 topic echo --once /right/arm/end_effector_pose`: frame `world` and the
+   arm's position (nothing else starts, nothing moves).
 2. Check that the printed position is inside `arm.workspace` in `config/station.yaml`, and shrink the box
    to a small, clear region around it for the first runs.
-3. `pixi run -e hw real-arm` (real arm and RealSense, simulated hand; append `camera:=mock` without the camera) or `pixi run -e hw real` (everything
-   real), open the dashboard, confirm `/right/arm/end_effector_pose` is green.
-4. Enter manual in **Preview** and jog: the green "Policy" marker moves, the arm must not.
-5. Exit, switch to **Live**, enter manual, jog 0.5 cm, with a hand on the Franka's physical E-stop.
+3. `pixi run -e hw real`, open the dashboard, confirm `/right/arm/end_effector_pose` is green.
+4. In **Preview**, press Start: the green "Policy" marker moves (the default `DemoPolicy` curls the fingers
+   and moves the arm in a 3 cm circle), the arm must not.
+5. Stop, switch to **Live**, Start, with a hand on the Franka's physical E-stop.
 
 ## Running a policy
 

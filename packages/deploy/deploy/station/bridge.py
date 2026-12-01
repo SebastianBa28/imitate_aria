@@ -8,14 +8,14 @@ from collections import deque
 import numpy as np
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, Image, JointState
+from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, pose_from_msg
 from imitate_common import contract, hand
 
-POLICY_COMMANDS = ("start", "stop", "reset", "home", "manual", "live", "preview")
+POLICY_COMMANDS = ("start", "stop", "reset", "home", "live", "preview")
 
 
 class EventLog:
@@ -52,9 +52,9 @@ class StationBridge(Node):
             health.watch(topic)
 
         self.policy_state = {}
-        self.camera = {ch: None for ch in ("color", "depth", "oak_color", "oak_depth")}   # (msg, seq)
-        self._seq = {ch: 0 for ch in self.camera}
-        self.camera_k = None
+        self.channels = [f"{cam}.{kind}" for cam in contract.CAMERAS for kind in ("color", "depth")]
+        self.camera = {ch: None for ch in self.channels}   # channel -> (msg, seq)
+        self._seq = {ch: 0 for ch in self.channels}
         self._lock = threading.Lock()
 
         self.create_subscription(JointState, contract.HAND_STATE, self.on_hand_state, 10)
@@ -67,14 +67,11 @@ class StationBridge(Node):
         self.create_subscription(PoseStamped, contract.POLICY_ACTION_ARM, self.on_policy_arm, 10)
         self.create_subscription(String, contract.POLICY_METRICS, self.on_metrics, 10)
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
-        self.create_subscription(Image, contract.CAMERA_COLOR, self.image_to("color", contract.CAMERA_COLOR), SENSOR_QOS)
-        self.create_subscription(Image, contract.CAMERA_DEPTH, self.image_to("depth", contract.CAMERA_DEPTH), SENSOR_QOS)
-        self.create_subscription(Image, contract.OAK_COLOR, self.image_to("oak_color", contract.OAK_COLOR), SENSOR_QOS)
-        self.create_subscription(Image, contract.OAK_DEPTH, self.image_to("oak_depth", contract.OAK_DEPTH), SENSOR_QOS)
-        self.create_subscription(CameraInfo, contract.CAMERA_INFO, self.on_info, LATCHED_QOS)
+        for cam in contract.CAMERAS:
+            for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
+                self.create_subscription(Image, topic, self.image_to(f"{cam}.{kind}", topic), SENSOR_QOS)
 
         self.policy_cmd_pub = self.create_publisher(String, contract.POLICY_COMMAND, 10)
-        self.manual_pub = self.create_publisher(String, contract.POLICY_MANUAL, 10)
         self.estop_client = self.create_client(SetBool, contract.HAND_ESTOP)
         self.torque_client = self.create_client(SetBool, contract.HAND_TORQUE)
 
@@ -163,9 +160,6 @@ class StationBridge(Node):
                 self.camera[channel] = (msg, self._seq[channel])
         return cb
 
-    def on_info(self, msg):
-        self.camera_k = list(msg.k)
-
     def latest_image(self, channel):
         with self._lock:
             return self.camera[channel]
@@ -177,13 +171,6 @@ class StationBridge(Node):
         self.policy_cmd_pub.publish(String(data=cmd))
         if self.count_subscribers(contract.POLICY_COMMAND) == 0:
             return False, "no policy_node is running"
-        return True, "sent"
-
-    def send_manual(self, targets):
-        """Forward dashboard manual targets; policy_node validates and clamps them."""
-        if self.policy_state.get("status") != "manual":
-            return False, "not in manual mode"
-        self.manual_pub.publish(String(data=json.dumps(targets)))
         return True, "sent"
 
     def call_setbool(self, client, value, timeout_s=3.0):

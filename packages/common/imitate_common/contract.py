@@ -19,20 +19,27 @@ ARM_FRAME = "world"
 ARM_JOINT_STATE = "/paco/joint_states"
 ARM_JOINT_NAMES = tuple(f"right_joint{i}" for i in range(1, 8))
 
-# main camera (a Luxonis OAK; the policy reads these)
-CAMERA_COLOR = "/camera/color/image_raw"           # sensor_msgs/Image rgb8
-CAMERA_DEPTH = "/camera/depth/image_raw"           # sensor_msgs/Image 16UC1, mm, aligned to color
-CAMERA_INFO = "/camera/color/camera_info"          # sensor_msgs/CameraInfo
+# cameras: two Luxonis OAK-D Pro (deploy/nodes/oak_node.py). Same names as the in-scene recorder and its
+# calibration (record_cams.py on the in-scene branch): without a configured MxId, the n-th name is the
+# n-th connected OAK in MxId order.
+CAMERAS = ("oak", "oak_1")
 
-# second camera (Luxonis OAK), same message types and units
-OAK_COLOR = "/oak/color/image_raw"
-OAK_DEPTH = "/oak/depth/image_raw"                 # 16UC1, mm, aligned to the OAK colour
-OAK_INFO = "/oak/color/camera_info"
+
+def camera_color(cam):
+    return f"/{cam}/color/image_raw"       # sensor_msgs/Image rgb8
+
+
+def camera_depth(cam):
+    return f"/{cam}/depth/image_raw"       # sensor_msgs/Image 16UC1, mm, aligned to the colour image (0 = no depth)
+
+
+def camera_info(cam):
+    return f"/{cam}/color/camera_info"     # sensor_msgs/CameraInfo (latched), rational_polynomial distortion
+
 
 # policy
 POLICY_ACTION_HAND = "/policy/action_hand"         # JointState, published in preview and live
 POLICY_ACTION_ARM = "/policy/action_arm"           # PoseStamped, published in preview and live
 POLICY_METRICS = "/policy/metrics"                 # std_msgs/String, JSON (see policy_node)
 POLICY_STATE = "/policy/state"                     # std_msgs/String, JSON, latched
-POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|stop|reset|home|manual|live|preview; result shows in POLICY_STATE
-POLICY_MANUAL = "/policy/manual"                   # std_msgs/String, JSON manual targets (see deploy/manual.py)
+POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|stop|reset|home|live|preview; result shows in POLICY_STATE

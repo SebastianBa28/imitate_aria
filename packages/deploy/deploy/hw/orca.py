@@ -9,7 +9,7 @@ import numpy as np
 
 class OrcaHandV2:
     def __init__(self, config_path):
-        from orca_core import load_hand  # imported here so mocks and tests never need orca_core
+        from orca_core import load_hand  # imported here so tests never need orca_core
 
         # An explicit config_path skips orca_core's hardware autodetection.
         # calibration.yaml is read from and saved next to config_path.

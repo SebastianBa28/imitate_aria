@@ -42,9 +42,7 @@
           </table>
           <p id="proc-result" class="cmd-result" aria-live="polite"></p>
           <p class="hint">Processes started here stop when the station stops. "External" means the topic is already
-            published by a process started elsewhere (e.g. <code>pixi run mock</code>); stop it there first.
-            The profile is chosen when the station starts: <code>pixi run station</code> (simulated) or
-            <code>pixi run -e hw station-real</code> (real hand + both OAK cameras; the arm controller runs on the NUC).</p>
+            published by a process started elsewhere (e.g. <code>pixi run -e hw real</code>).</p>
         </div>
         <div class="proc-log">
           <h3 id="proc-log-h">Log</h3>
@@ -104,9 +102,9 @@
       <div class="card-head">
         <h2 id="camera-h">Cameras</h2>
         <div class="segmented small" role="group" aria-label="Which camera" id="cam-which">
-          <button data-cam-which="main" aria-pressed="true" class="cam-label-main">Main</button>
-          <button data-cam-which="oak" aria-pressed="false" class="cam-label-oak">Second</button>
-          <button data-cam-which="both" aria-pressed="false">Both</button>
+          <button data-cam-which="oak" aria-pressed="false" class="cam-label-oak">oak</button>
+          <button data-cam-which="oak_1" aria-pressed="false" class="cam-label-oak_1">oak_1</button>
+          <button data-cam-which="both" aria-pressed="true">Both</button>
         </div>
         <div class="segmented small" role="group" aria-label="Camera stream">
           <button data-cam="color" aria-pressed="true">Colour</button>
@@ -114,29 +112,30 @@
           <button data-cam="both" aria-pressed="false">Both</button>
         </div>
       </div>
-      <div class="cams" data-view="color" data-which="main">
-        <figure data-src="main" data-ch="color">
-          <img id="cam-color" alt="Main camera colour">
-          <figcaption><span><span class="cam-label-main">Main</span> colour</span><span id="cam-color-rate" class="num muted">no frames</span></figcaption>
-        </figure>
-        <figure data-src="main" data-ch="depth">
-          <img id="cam-depth" alt="Main camera depth">
-          <figcaption>
-            <span><span class="cam-label-main">Main</span> depth</span>
-            <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
-            <span id="cam-depth-rate" class="num muted">no frames</span>
-          </figcaption>
-        </figure>
+      <!-- one colour + depth pair per camera (contract.CAMERAS); labels from station.yaml cameras.label -->
+      <div class="cams" data-view="color" data-which="both">
         <figure data-src="oak" data-ch="color">
-          <img id="cam-oak_color" alt="Second camera colour">
-          <figcaption><span><span class="cam-label-oak">Second</span> colour</span><span id="cam-oak_color-rate" class="num muted">no frames</span></figcaption>
+          <img id="cam-oak-color" alt="oak colour">
+          <figcaption><span><span class="cam-label-oak">oak</span> colour</span><span id="cam-oak-color-rate" class="num muted">no frames</span></figcaption>
         </figure>
         <figure data-src="oak" data-ch="depth">
-          <img id="cam-oak_depth" alt="Second camera depth">
+          <img id="cam-oak-depth" alt="oak depth">
           <figcaption>
-            <span><span class="cam-label-oak">Second</span> depth</span>
+            <span><span class="cam-label-oak">oak</span> depth</span>
             <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
-            <span id="cam-oak_depth-rate" class="num muted">no frames</span>
+            <span id="cam-oak-depth-rate" class="num muted">no frames</span>
+          </figcaption>
+        </figure>
+        <figure data-src="oak_1" data-ch="color">
+          <img id="cam-oak_1-color" alt="oak_1 colour">
+          <figcaption><span><span class="cam-label-oak_1">oak_1</span> colour</span><span id="cam-oak_1-color-rate" class="num muted">no frames</span></figcaption>
+        </figure>
+        <figure data-src="oak_1" data-ch="depth">
+          <img id="cam-oak_1-depth" alt="oak_1 depth">
+          <figcaption>
+            <span><span class="cam-label-oak_1">oak_1</span> depth</span>
+            <span class="depth-scale"><span class="num depth-near"></span><span class="ramp"></span><span class="num depth-far"></span></span>
+            <span id="cam-oak_1-depth-rate" class="num muted">no frames</span>
           </figcaption>
         </figure>
       </div>

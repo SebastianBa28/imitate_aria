@@ -14,6 +14,8 @@ weights/
 # anchored: a bare "data/" would also ignore the packages/data/ code folder
 packages/data/data/
 *.vrs
+# recordings (Aria, OAK frames): never tracked. The station's camera calibration is in packages/deploy/config/cameras/
+raw_data/
 output/
 *.npz
 debug/
@@ -47,5 +49,3 @@ datasets/
 # robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
 .pixi/
 *.egg-info/
-spike_realsense.png
-raw_data/

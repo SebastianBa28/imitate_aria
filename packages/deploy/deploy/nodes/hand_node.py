@@ -1,4 +1,4 @@
-"""ORCA v2 hand driver node (or a simulated hand with -p mock:=true).
+"""ORCA v2 hand driver node.
 
 Subscribes HAND_COMMAND (JointState, rad, any subset of joints by name), publishes HAND_STATE
 (JointState, rad, all 17 joints) at hand.state_hz. Services: HAND_ESTOP (true = release torque and
@@ -8,9 +8,8 @@ Every command is clamped to the ranges of motion and, if hand.max_step_deg is se
 command. Unlike rwr_system, a hand without calibration.yaml does not calibrate on its own:
 start with -p calibrate:=true to do that deliberately (the fingers move through their full range).
 
-    python -m deploy.nodes.hand_node --ros-args -p mock:=true
+    python -m deploy.nodes.hand_node [--ros-args -p calibrate:=true]
 """
-import time
 
 import numpy as np
 import rclpy
@@ -21,38 +20,6 @@ from std_srvs.srv import SetBool
 from deploy import config as cfg
 from deploy.ros_util import joint_state_msg
 from imitate_common import contract, hand
-
-
-class MockHandBackend:
-    """First-order lag toward the last command, starting at neutral. Degrees, JOINT_NAMES order."""
-
-    def __init__(self, tau_s):
-        self.tau = tau_s
-        self.pos = np.rad2deg(hand.NEUTRAL_RAD)
-        self.vel = np.zeros(hand.NUM_JOINTS)
-        self.target = self.pos.copy()
-        self.torque = True
-        self._t = time.monotonic()
-
-    def read(self):
-        now = time.monotonic()
-        dt, self._t = now - self._t, now
-        if self.torque:
-            new = self.pos + (self.target - self.pos) * (1.0 - np.exp(-dt / self.tau))
-            self.vel = (new - self.pos) / max(dt, 1e-6)
-            self.pos = new
-        else:
-            self.vel[:] = 0.0
-        return self.pos.copy(), self.vel.copy()
-
-    def command(self, pos_deg):
-        self.target = np.asarray(pos_deg, dtype=np.float64)
-
-    def set_torque(self, on):
-        self.torque = on
-
-    def disconnect(self):
-        self.torque = False
 
 
 class OrcaBackend:
@@ -86,14 +53,8 @@ class HandNode(Node):
         super().__init__("hand_node")
         conf = cfg.load()
         self.hc = conf["hand"]
-        mock = self.declare_parameter("mock", False).value
         calibrate = self.declare_parameter("calibrate", False).value
-
-        if mock:
-            self.backend = MockHandBackend(conf["mock"]["hand_tau_s"])
-        else:
-            self.backend = OrcaBackend(cfg.resolve(self.hc["config_dir"]) / "config.yaml", calibrate)
-        self.get_logger().info(f"hand backend: {type(self.backend).__name__}")
+        self.backend = OrcaBackend(cfg.resolve(self.hc["config_dir"]) / "config.yaml", calibrate)
 
         step = self.hc.get("max_step_deg")
         self.max_step = None if step is None else np.deg2rad(step)  # None: commands go straight through

@@ -215,7 +215,7 @@ button.danger-outline { color: var(--critical-ink); border-color: var(--critical
 .cams { display: grid; gap: 10px; }
 .cams[data-view="both"], .cams[data-which="both"] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .cams[data-view="color"] figure[data-ch="depth"], .cams[data-view="depth"] figure[data-ch="color"],
-.cams[data-which="main"] figure[data-src="oak"], .cams[data-which="oak"] figure[data-src="main"] { display: none; }
+.cams[data-which="oak"] figure[data-src="oak_1"], .cams[data-which="oak_1"] figure[data-src="oak"] { display: none; }
 .cams figure { margin: 0; }
 .cams img {
   display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain;
@@ -276,7 +276,6 @@ tbody tr:last-child th, tbody tr:last-child td { border-bottom: 0; }
 .events .lvl { font-size: 12px; color: var(--ink-2); }
 @media (max-width: 700px) { .events li { grid-template-columns: 64px 1fr; } .events .lvl, .events .src { display: none; } }
 
-.status[data-s="manual"]::before { background: var(--good); }
 
 /* disconnected: everything but the top bar dims */
 body.offline .grid { opacity: 0.55; }

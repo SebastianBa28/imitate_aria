@@ -17,25 +17,18 @@ arm:
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   max_lead_m: 0.02                  # live: a command is never further than this from the measured pose
 
-# two Luxonis OAKs (deploy/nodes/oak_node.py). `camera` is the main one (CAMERA_* topics, what the policy
-# reads), `oak` the second (OAK_* topics). device = MxId (logged by oak_node at startup; list them with
-# `pixi run -e hw python -c "import depthai as d; print([i.getMxId() for i in d.Device.getAllAvailableDevices()])"`);
-# null = first free OAK. label is the name the dashboard shows.
-camera:
-  label: Side
-  device: 19443010914B9A2E00
-  width: 960                        # colour: 1080p sensor scaled by 1/2 on the device (full FOV);
-  height: 540                       # depth (640x400 stereo) is aligned to it at this size
+cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
+  calibration: config/cameras/calib.json   # scene_calib.py + scene_handeye.py (aina branch): T_world_cam per camera,
+                                           # T_base_world, depth correction. Copied from raw_data/scene/calib_nov30_1
+  # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
+  # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
+  mxid: {oak: "1844301041F9AC0F00", oak_1: "19443010914B9A2E00"}
+  label: {oak: Back, oak_1: Side}   # names the dashboard shows
+  width: 960                        # colour: the 1080p sensor scaled on the camera by one factor (full FOV);
+  height: 540                       # depth (640x400 stereo) is aligned to it on the camera at this size
   fps: 30
-  ir_projector_ma: 0                # IR dot projector (OAK Pro only), 0 = off; ~800 helps on plain surfaces
-
-oak:
-  label: Back
-  device: 1844301041F9AC0F00
-  width: 960
-  height: 540
-  fps: 30
-  ir_projector_ma: 0
+  ir_projector_ma: 800              # IR dot projector, 0 = off; as in the in-scene recordings (with it off,
+                                    # depth on the plain table read 4-8 % too far)
 
 policy:
   hz: 10
@@ -43,19 +36,6 @@ policy:
   checkpoint: null
   uses_arm: true
   stale_s: 0.2                      # policy stops if the hand state is older than this
-
-manual:
-  # dashboard manual control (policy_node status "manual"): slower than policy limits on purpose
-  hand_max_step_deg: null           # per policy tick (deg); null = sliders go straight to the hand, no delay
-  arm_max_step_m: 0.002             # per policy tick (10 Hz -> 2 cm/s)
-  arm_max_step_deg: 1.0             # per policy tick; manual keeps the orientation it started with
-  max_jog_m: 0.05                   # largest single jog the dashboard may send
-
-mock:
-  video: null                       # e.g. ../../output/rubiks_nov24/rubiks_nov24_rgb.mp4; null = test pattern
-  arm_start: [0.45, 0.0, 0.35, 1.0, 0.0, 0.0, 0.0]   # gripper pointing down
-  hand_tau_s: 0.08                  # first-order lag of the simulated hand
-  arm_tau_s: 0.15
 
 station:
   host: 127.0.0.1                   # 0.0.0.0 to open the dashboard from another machine (no login!)
@@ -67,10 +47,10 @@ station:
   # expected rate per topic for the health lights; missing topics show as missing
   expected_hz:
     /right/hand/joint_states: 100
-    /right/arm/end_effector_pose: 30   # multipanda_ros2 publishes ~30 Hz (measured with spike-ping arm)
+    /right/arm/end_effector_pose: 30   # multipanda_ros2 publishes ~30 Hz (measured)
     /paco/joint_states: 30             # arm joints, same controller (measured 30 Hz)
-    /camera/color/image_raw: 30
-    /camera/depth/image_raw: 30
     /oak/color/image_raw: 30
     /oak/depth/image_raw: 30
+    /oak_1/color/image_raw: 30
+    /oak_1/depth/image_raw: 30
     /policy/metrics: 10
