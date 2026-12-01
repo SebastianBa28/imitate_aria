@@ -33,10 +33,10 @@ videos/
 *.log
 
 # tracking artefacts
-checkpoints/
-*.pkl
-*.npy
-*.rrd
+#checkpoints/
+#*.pkl
+#*.npy
+#*.rrd
 
 # Python environment (uv) and third-party code fetched by scripts/setup.sh
 .venv/
