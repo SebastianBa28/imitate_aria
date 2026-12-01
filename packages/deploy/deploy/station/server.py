@@ -7,6 +7,7 @@ API
   POST /api/command    {"target": "policy", "cmd": start|stop|reset|home|live|preview}
                        {"target": "hand", "cmd": estop|torque_on|torque_off}
                        {"target": "all", "cmd": "estop"}   policy stop + hand e-stop
+                       {"target": "tracker", "cmd": init|stop}   object tracker (segment + track / stop)
   POST /api/process    {"name": hand|cameras|policy|all, "action": start|stop|restart}
   GET  /api/processes  state of the processes the dashboard can start (deploy/station/supervisor.py)
   WS   /ws             text JSON: {"type": "snapshot"|"tick", ...}; binary: 1 byte channel (CHANNELS:
@@ -209,6 +210,8 @@ async def command(c: Command):
             ok, msg = await loop.run_in_executor(None, b.call_setbool, b.estop_client, True)
         elif c.target == "hand" and c.cmd in ("torque_on", "torque_off"):
             ok, msg = await loop.run_in_executor(None, b.call_setbool, b.torque_client, c.cmd == "torque_on")
+        elif c.target == "tracker":
+            ok, msg = S.bridge.send_tracker(c.cmd)
         elif c.target == "all" and c.cmd == "estop":
             ok1, m1 = b.send_policy("stop")
             ok2, m2 = await loop.run_in_executor(None, b.call_setbool, b.estop_client, True)
@@ -274,6 +277,7 @@ async def ws(socket: WebSocket):
                 "series_meta": S.store.describe(),
                 "health": S.health.snapshot(),
                 "policy": S.bridge.policy_state,
+                "tracker": S.bridge.tracker_state,
                 "events": events,
                 "processes": process_status(),
                 "logs": S.supervisor.logs_since(log_cursors, LOG_TICK_LINES),

@@ -8,7 +8,7 @@ from collections import deque
 import numpy as np
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import Image, JointState, PointCloud2
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
@@ -52,6 +52,7 @@ class StationBridge(Node):
             health.watch(topic)
 
         self.policy_state = {}
+        self.tracker_state = {}
         self.channels = [f"{cam}.{kind}" for cam in contract.CAMERAS for kind in ("color", "depth")]
         self.camera = {ch: None for ch in self.channels}   # channel -> (msg, seq)
         self._seq = {ch: 0 for ch in self.channels}
@@ -66,12 +67,16 @@ class StationBridge(Node):
         self.create_subscription(PoseStamped, contract.ARM_POSE_CMD, self.on_arm_cmd, 10)
         self.create_subscription(PoseStamped, contract.POLICY_ACTION_ARM, self.on_policy_arm, 10)
         self.create_subscription(String, contract.POLICY_METRICS, self.on_metrics, 10)
+        self.create_subscription(String, contract.TRACKER_METRICS, self.on_tracker_metrics, 10)
+        self.create_subscription(String, contract.TRACKER_STATE, self.on_tracker_state, LATCHED_QOS)
+        self.create_subscription(PointCloud2, contract.OBJECT_POINTS, lambda m: self.health.tick(contract.OBJECT_POINTS), 5)
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
         for cam in contract.CAMERAS:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
                 self.create_subscription(Image, topic, self.image_to(f"{cam}.{kind}", topic), SENSOR_QOS)
 
         self.policy_cmd_pub = self.create_publisher(String, contract.POLICY_COMMAND, 10)
+        self.tracker_cmd_pub = self.create_publisher(String, contract.TRACKER_COMMAND, 10)
         self.estop_client = self.create_client(SetBool, contract.HAND_ESTOP)
         self.torque_client = self.create_client(SetBool, contract.HAND_TORQUE)
 
@@ -115,9 +120,9 @@ class StationBridge(Node):
         self.health.tick(contract.POLICY_ACTION_ARM, t)
         self.store.add("policy.arm", t, pose_from_msg(msg)[0])
 
-    def on_metrics(self, msg):
+    def on_metrics(self, msg, topic=contract.POLICY_METRICS, prefix="metric"):
         t = time.time()
-        self.health.tick(contract.POLICY_METRICS, t)
+        self.health.tick(topic, t)
         try:
             m = json.loads(msg.data)
         except json.JSONDecodeError:
@@ -130,9 +135,24 @@ class StationBridge(Node):
                 flat[k] = v
         for k, v in flat.items():
             if k != "t" and isinstance(v, (int, float)) and not isinstance(v, bool):
-                self.store.add(f"metric.{k}", t, [v])
+                self.store.add(f"{prefix}.{k}", t, [v])
             elif k != "t" and v is None:
-                self.store.add(f"metric.{k}", t, [np.nan])
+                self.store.add(f"{prefix}.{k}", t, [np.nan])
+
+    def on_tracker_metrics(self, msg):
+        self.on_metrics(msg, contract.TRACKER_METRICS, "metric.tracker")
+
+    def on_tracker_state(self, msg):
+        try:
+            state = json.loads(msg.data)
+        except json.JSONDecodeError:
+            return
+        old = self.tracker_state
+        with self._lock:
+            self.tracker_state = state
+        if state.get("message") and (state.get("message"), state.get("status")) != (old.get("message"), old.get("status")):
+            level = "warn" if state.get("status") == "lost" or "failed" in state["message"] else "info"
+            self.events.add(level, "tracker", f"{state.get('status')}: {state['message']}")
 
     def on_policy_state(self, msg):
         self.health.tick(contract.POLICY_STATE)
@@ -165,6 +185,14 @@ class StationBridge(Node):
             return self.camera[channel]
 
     # --- commands -------------------------------------------------------------------------
+    def send_tracker(self, cmd):
+        if cmd not in ("init", "stop"):
+            raise ValueError(f"unknown tracker command {cmd!r}")
+        self.tracker_cmd_pub.publish(String(data=cmd))
+        if self.count_subscribers(contract.TRACKER_COMMAND) == 0:
+            return False, "no tracker_node is running"
+        return True, "sent"
+
     def send_policy(self, cmd):
         if cmd not in POLICY_COMMANDS:
             raise ValueError(f"unknown policy command {cmd!r}")

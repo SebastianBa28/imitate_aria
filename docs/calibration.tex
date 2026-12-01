@@ -1,0 +1,326 @@
+% Calibration of the in-scene setup: frames, data flow and equations.
+% Compile: pdflatex calibration.tex  (or upload to Overleaf). Needs TikZ + amsmath (texlive-pictures, texlive-latex-extra).
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb,bm}
+\usepackage{booktabs,array}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,shapes.geometric}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+
+% ^{a}T_{b}: maps points expressed in frame b into frame a  (code: T_a_b)
+\newcommand{\T}[2]{{}^{#1}\mathbf{T}_{#2}}
+\newcommand{\R}[2]{{}^{#1}\mathbf{R}_{#2}}
+\newcommand{\tv}[2]{{}^{#1}\mathbf{t}_{#2}}
+\newcommand{\code}[1]{\texttt{#1}}
+\definecolor{camA}{RGB}{31,119,180}
+\definecolor{camB}{RGB}{255,127,14}
+\definecolor{robot}{RGB}{44,160,44}
+\definecolor{table}{RGB}{140,86,75}
+
+\title{Calibration of the in-scene camera setup\\[2pt]\large frames, data flow and equations}
+\author{imitate\_aria --- \code{scene\_calib.py}, \code{scene\_handeye.py}, \code{scene\_process.py}}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Big picture}
+
+Two fixed OAK-D Pro RGB-D cameras (\code{oak}, \code{oak\_1}) watch the table. Everything they measure must end up
+in one common frame, and eventually in the robot's base frame, because the Franka is commanded with Cartesian
+targets in its base frame. Calibration is done in two stages, each with its own script and recording:
+
+\begin{enumerate}
+  \item \textbf{Camera $\to$ table} (\code{scene\_calib.py}, from a ChArUco calibration clip). Gives the pose of every
+    camera in the \emph{table frame} $W$ (``world''). The camera $\leftrightarrow$ camera transform follows from it
+    and is never stored separately.
+  \item \textbf{Table $\to$ robot base} (\code{scene\_handeye.py}, from hand-eye sessions: an AprilTag on the flange,
+    the robot still at many poses). Gives $\T{B}{W}$. Camera $\to$ robot then follows as a product.
+\end{enumerate}
+Both results are written into one file, \code{calib.json}, inside the calibration clip's folder. Demos processed by
+\code{scene\_process.py} use the \code{calib.json} recorded on the same day.
+
+\paragraph{Notation.} $\T{a}{b}\in SE(3)$ maps a point expressed in frame $b$ to frame $a$:
+\[
+  \mathbf{p}_a = \T{a}{b}\,\mathbf{p}_b,\qquad
+  \T{a}{b} = \begin{bmatrix}\R{a}{b} & \tv{a}{b}\\ \mathbf{0}^\top & 1\end{bmatrix},\qquad
+  \T{a}{c} = \T{a}{b}\,\T{b}{c},\qquad \T{b}{a} = \T{a}{b}^{-1}.
+\]
+In the code this is \code{T\_a\_b} (e.g.\ \code{T\_world\_cam} $=\T{W}{C}$). Points are in metres; homogeneous
+coordinates are used implicitly. In the diagrams an arrow $b\to a$ is labelled $\T{a}{b}$.
+
+\section{The frames}
+
+\begin{center}
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{>{\centering\arraybackslash}p{1.1cm} p{3.6cm} p{10.4cm}}
+\toprule
+Symbol & Name & Definition and use \\
+\midrule
+$C_1, C_2$ & cameras \code{oak}, \code{oak\_1} & OpenCV camera frame of the \emph{colour} sensor: origin at the optical
+  centre, $x$ right, $y$ down, $z$ forward (viewing direction). Depth is aligned to colour on the device, so colour
+  and depth share this frame. \\
+$K$ & board (ChArUco) & Board frame as OpenCV defines it: origin at a chessboard corner, $x,y$ along the grid, $z$
+  \emph{into} the board. Only exists during the calibration clip. \\
+$W$ & table / ``world'' & Defined by the board lying \emph{flat} on the table during the first seconds of the clip:
+  origin below the board's corner, $x$ along the board's rows, $z$ \textbf{up}, $z=0$ on the table surface.
+  All in-scene data (\code{\_aina.npz}) is stored in this frame. \\
+$B$ & robot base & The frame of the robot's pose topic (\code{/right/arm/end\_effector\_pose}, \code{frame\_id}
+  ``world'' in ROS --- not the same as our $W$!). Cartesian commands are given here. \\
+$E$ & end effector & The pose the robot reports; its offset from the flange (Desk end-effector setting) must stay
+  fixed during a hand-eye capture --- any constant offset is absorbed into $\T{E}{G}$. \\
+$G$ & tag (AprilTag) & Frame of the 80\,mm AprilTag 36h11 (id 0) screwed to the flange: origin at the tag centre, $z$
+  into the tag. Only used during hand-eye calibration; its pose on the flange need not be known (it is solved). \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+% ------------------------------------------------------------------------------------------------- frame graph
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  frame/.style={draw, thick, rounded corners=3pt, minimum width=2.5cm, minimum height=1.0cm, align=center, fill=white},
+  solved/.style={-{Latex[length=3mm]}, very thick},
+  measured/.style={-{Latex[length=3mm]}, thick, dashed},
+  derived/.style={{Latex[length=3mm]}-{Latex[length=3mm]}, thick, dotted},
+  lab/.style={font=\small, fill=white, inner sep=1.5pt, align=center},
+  node distance=2.0cm and 2.6cm]
+  \node[frame, draw=table, fill=table!8] (W) {$W$\\ table (``world'')};
+  \node[frame, draw=camA, fill=camA!8, above left=2.2cm and 2.4cm of W] (C1) {$C_1$\\ camera \code{oak}};
+  \node[frame, draw=camB, fill=camB!8, above right=2.2cm and 2.4cm of W] (C2) {$C_2$\\ camera \code{oak\_1}};
+  \node[frame, below left=1.6cm and 1.4cm of W] (K) {$K$\\ ChArUco board};
+  \node[frame, draw=robot, fill=robot!8, right=4.6cm of W] (B) {$B$\\ robot base};
+  \node[frame, draw=robot, fill=robot!8, below=1.8cm of B] (E) {$E$\\ end effector};
+  \node[frame, draw=robot, fill=robot!8, left=2.2cm of E] (G) {$G$\\ AprilTag on flange};
+
+  % stage 1: camera -> table
+  \draw[solved, camA] (C1) -- node[lab, sloped, above] {$\T{W}{C_1}$ (stage 1)} (W);
+  \draw[solved, camB] (C2) -- node[lab, sloped, above] {$\T{W}{C_2}$ (stage 1)} (W);
+  \draw[derived] (C1) -- node[lab, above] {$\T{C_1}{C_2}=\T{W}{C_1}^{-1}\,\T{W}{C_2}$ (derived)} (C2);
+  \draw[measured] (K) -- node[lab, sloped, below] {$\T{W}{K}$ fixed} node[lab, sloped, above] {(flat at start)} (W);
+  \draw[measured, camA] (K.north west) to[bend left=25] node[lab, left] {$\T{C}{K}(t)$\\ PnP per frame} (C1.south west);
+
+  % stage 2: table -> robot
+  \draw[solved, robot] (W) -- node[lab, above] {$\T{B}{W}$ (stage 2)} (B);
+  \draw[measured, robot] (E) -- node[lab, right] {$\T{B}{E}(i)$\\ ROS, per pose} (B);
+  \draw[solved, robot!60!black] (G) -- node[lab, below] {$\T{E}{G}$ (solved)} (E);
+  \draw[measured, camB] (G) to[bend right=35] node[lab, pos=0.45, right] {$\T{C}{G}(i)$\\ PnP per pose} (C2.south east);
+\end{tikzpicture}
+\caption{Frames and transforms. An arrow $b\to a$ labelled $\T{a}{b}$ maps points from $b$ into $a$.
+\textbf{Solid}: solved once and stored in \code{calib.json}; \textbf{dashed}: measured per frame or pose;
+\textbf{dotted}: derived, not stored. Stage 1
+(\code{scene\_calib.py}) solves the camera poses in the table frame; stage 2 (\code{scene\_handeye.py}) solves the
+table's pose in the robot base frame. Every other transform is a product of these.}
+\label{fig:frames}
+\end{figure}
+
+\paragraph{Everything you need is a product of the two stages:}
+\[
+  \underbrace{\T{C_1}{C_2} = \T{W}{C_1}^{-1}\,\T{W}{C_2}}_{\text{camera}\leftrightarrow\text{camera}},\qquad
+  \underbrace{\T{B}{C} = \T{B}{W}\,\T{W}{C}}_{\text{camera}\to\text{robot}},\qquad
+  \underbrace{\mathbf{p}_B = \T{B}{W}\,\T{W}{C}\,\mathbf{p}_C}_{\text{a camera point in robot coordinates}}.
+\]
+
+% ------------------------------------------------------------------------------------------------- data flow
+\section{What each camera contributes}
+
+Every recording folder (\code{record\_cams.py}, branch \code{in-scene}) holds, per camera:
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{p{3.6cm} p{12cm}}
+\toprule
+\code{color.mp4} (or \code{color/*.jpg}) & RGB, $1920\times1080$, 30\,fps. Used for \emph{all} detection: ChArUco
+  corners, AprilTag corners, Grounding DINO / SAM\,2 / CoTracker3, WiLoR hands. \\
+\code{depth.mkv} (or \code{depth/*.png}) & 16-bit depth in mm, stereo from the two mono cameras, aligned to colour:
+  pixel $(u,v)$ of depth $=$ pixel $(u,v)$ of colour. \textbf{Not used by either calibration}; used to lift tracked
+  points to 3D in \code{scene\_process.py}, and to \emph{check} the calibration. \\
+\code{meta.json} & \textbf{Intrinsics} $\mathbf{K}_c$ and distortion $\mathbf{d}_c$ (factory calibration read
+  from the device, rational model), image size, device serial, IR projector current. Intrinsics are \emph{not}
+  re-estimated; only extrinsics are. \\
+\code{frames.csv} & capture time $t$ of every frame. The cameras are not hardware-synchronised: frames of
+  different cameras are paired by nearest $t$ (within 10--20\,ms). \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Intrinsics and projection.} A point $\mathbf{p}_C=(x,y,z)^\top$ in camera $c$ projects to the pixel
+\[
+  \mathbf{u} = \pi_c(\mathbf{p}_C) = \mathbf{K}_c\, \delta_c\!\left(\tfrac{x}{z},\tfrac{y}{z}\right),\qquad
+  \mathbf{K}_c=\begin{bmatrix} f_x & 0 & c_x\\ 0 & f_y & c_y\\ 0&0&1\end{bmatrix},
+\]
+where $\delta_c$ applies the lens distortion $\mathbf{d}_c$ (OpenCV \code{projectPoints}). The \emph{extrinsic}
+matrix of camera $c$ is $\T{C}{W}=\T{W}{C}^{-1}=[\,\R{C}{W}\,|\,\tv{C}{W}\,]$: it takes table points into the camera.
+Projecting a table point is therefore $\mathbf{u}=\pi_c(\T{W}{C}^{-1}\mathbf{p}_W)$, and the full $3\times4$
+projection matrix is $\mathbf{P}_c=\mathbf{K}_c\,[\,\R{C}{W}\,|\,\tv{C}{W}\,]$ (after undistortion).
+
+\begin{figure}[h]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, thick, rounded corners=3pt, align=center, font=\small, minimum height=0.9cm, fill=white},
+  data/.style={draw, align=center, font=\small, minimum height=0.8cm, fill=gray!8},
+  arr/.style={-{Latex[length=2.5mm]}, thick},
+  node distance=0.5cm and 0.9cm]
+  % column 1: inputs
+  \node[data, text width=3.2cm] (clip) {calibration clip\\ RGB + \code{meta.json} ($\mathbf{K}_c,\mathbf{d}_c$) per camera};
+  \node[data, text width=3.2cm, below=1.6cm of clip] (he) {hand-eye sessions\\ RGB per camera + $\T{B}{E}(i)$ from ROS (\code{poses.json})};
+  \node[data, text width=3.2cm, below=1.6cm of he] (demo) {demo\\ RGB + depth + $\mathbf{K}_c,\mathbf{d}_c$ per camera};
+  % column 2: scripts
+  \node[box, draw=table, text width=4.6cm, right=of clip] (s1) {\code{scene\_calib.py}\\ ChArUco corners $\to$ PnP $\to$ flat
+     frames define $W$ $\to$ joint least squares};
+  \node[box, draw=robot, text width=4.6cm, right=of he] (s2) {\code{scene\_handeye.py}\\ AprilTag corners $\to$ PnP $\to$
+     $AX=ZB$ initial guess $\to$ reprojection least squares};
+  \node[box, text width=4.6cm, right=of demo] (s3) {\code{scene\_process.py}\\ track pixels, read depth, lift; triangulate
+     hands; fuse cameras in $W$};
+  % column 3: outputs
+  \node[data, fill=table!10, text width=3.6cm, right=of s1] (o1) {\code{calib.json}: \code{cameras.<c>.T\_world\_cam} $=\T{W}{C}$};
+  \node[data, fill=robot!10, text width=3.6cm, right=of s2] (o2) {\code{calib.json}: \code{T\_base\_world} $=\T{B}{W}$, \code{handeye.T\_ee\_tag}};
+  \node[data, text width=3.6cm, right=of s3] (o3) {\code{\_aina.npz}: points, hands in $W$\\ (robot frame: $\T{B}{W}$, to do)};
+  \node[box, dashed, text width=4.6cm, above=0.35cm of s1] (v) {\code{scene\_calib\_view.py}: depth clouds fused in $W$ (check only)};
+
+  \draw[arr] (clip) -- (s1); \draw[arr] (s1) -- (o1);
+  \draw[arr] (he) -- (s2);   \draw[arr] (s2) -- (o2);
+  \draw[arr] (demo) -- (s3); \draw[arr] (s3) -- (o3);
+  \draw[arr] (o1.south) -- ++(0,-0.45) -| node[pos=0.2, above, font=\scriptsize] {$\T{W}{C}$} (s2.north);
+  \draw[arr] (o1.east) -- ++(0.35,0) |- node[pos=0.75, above, font=\scriptsize] {$\T{W}{C}$} (s3.east);
+  \draw[arr, dashed] (o2.south) -- ++(0,-0.45) -| node[pos=0.2, above, font=\scriptsize] {$\T{B}{W}$ (future)} ($(s3.north)+(1.2,0)$);
+  \draw[arr, dashed] (s1.north) -- (v.south);
+\end{tikzpicture}
+\caption{Data flow. Stage 1 must run first: stage 2 and the demo processing both need the camera poses
+$\T{W}{C}$. Re-running stage 1 rewrites \code{calib.json}, so stage 2 must be run again afterwards.}
+\label{fig:flow}
+\end{figure}
+
+% ------------------------------------------------------------------------------------------------- stage 1
+\section{Stage 1 --- camera $\to$ table (\code{scene\_calib.py})}
+
+\paragraph{Recording.} One clip with both cameras: the board lies \textbf{flat and still} on the table for the
+first $\approx2$\,s (this defines $W$), then is moved slowly through both views for 10--15\,s (this links the
+cameras). Square size $s$ (measured with a ruler) sets the metric scale of everything.
+
+\paragraph{Step 1: detection and per-frame pose (each camera alone).} In every sampled frame $t$ of camera $c$,
+OpenCV finds the ChArUco inner corners $\mathbf{u}_{ctj}$, whose board coordinates $\mathbf{X}_j\in K$ are known
+from the grid ($\mathbf{X}_j = s\,(m_j, n_j, 0)$). PnP gives the board pose in the camera:
+\[
+  \T{C}{K}(t) = \arg\min_{\mathbf{T}} \sum_j \big\| \pi_c(\mathbf{T}\,\mathbf{X}_j) - \mathbf{u}_{ctj} \big\|^2
+  \qquad(\text{IPPE + Levenberg--Marquardt}).
+\]
+
+\paragraph{Step 2: the table frame from the flat frames.} While the board lies flat, its pose in $W$ is fixed by
+definition (flip $y,z$ so that $z$ points up; raise by the board's height $h$ above the table, e.g.\ a 3\,mm screen):
+\[
+  \T{W}{K} = \begin{bmatrix} 1&0&0&0\\ 0&-1&0&0\\ 0&0&-1&h\\ 0&0&0&1 \end{bmatrix}
+  \quad\Rightarrow\quad
+  \T{W}{C} = \T{W}{K}\,\T{C}{K}(t)^{-1}\quad\text{for every flat frame } t,
+\]
+averaged over the flat frames (rotation mean, median translation). This is each camera's initial pose.
+
+\paragraph{Step 3: joint refinement over both cameras.} Frames where both cameras see the moving board tie the
+cameras together. Unknowns: the camera poses $\T{W}{C}$ and one board pose $\T{W}{K}(t)$ per moving frame (the
+flat frames keep $\T{W}{K}$ fixed, which pins the table frame). Minimised with a Huber loss $\rho$:
+\[
+  \min_{\{\T{W}{C}\},\,\{\T{W}{K}(t)\}}\;
+  \sum_{c}\sum_{t}\sum_{j} \rho\Big( \big\| \pi_c\big(\T{W}{C}^{-1}\,\T{W}{K}(t)\,\mathbf{X}_j\big) - \mathbf{u}_{ctj} \big\|^2 \Big).
+\]
+Output: $\T{W}{C_1}, \T{W}{C_2}$ $\to$ \code{calib.json}, plus the reprojection RMS per camera.
+
+\paragraph{Checks.} (i) Triangulate board corners seen by both cameras and compare neighbouring-corner distances
+with $s$ (catches camera$\leftrightarrow$camera errors, but \emph{not} a wrong $s$: a wrong square size scales
+everything consistently). (ii) \code{calib\_check.jpg}: world axes drawn on each image. (iii)
+\code{scene\_calib\_view.py}: both cameras' depth back-projected into $W$ must overlap and put the table at $z=0$
+(Sec.~\ref{sec:use}). Depth is independent of the board, so this also tests the scale.
+
+% ------------------------------------------------------------------------------------------------- stage 2
+\section{Stage 2 --- table $\to$ robot base (\code{scene\_handeye.py})}
+
+\paragraph{Recording.} The robot hand is removed and a plate with an AprilTag is fixed on the flange. The arm is
+moved to 15--20 still poses spread over the workspace with varied orientations. Per pose $i$ the tool
+\code{record\_handeye.py} saves a few frames per camera and the end-effector pose $\T{B}{E}(i)$ from ROS. Each
+pose needs the tag visible in at least one camera.
+
+\paragraph{The loop closure.} Following the tag around the loop of Fig.~\ref{fig:frames} in two ways gives, for
+every pose $i$ and every camera $c$ that sees the tag,
+\[
+  \boxed{\;\T{B}{E}(i)\;\underbrace{\T{E}{G}}_{Y\ \text{(unknown)}} \;=\;
+  \underbrace{\T{B}{W}}_{X\ \text{(unknown)}}\;\T{W}{C}\;\T{C}{G}(i)\;}
+\]
+with $\T{B}{E}(i)$ from the robot, $\T{W}{C}$ from stage 1 and $\T{C}{G}(i)$ from PnP on the four tag corners
+(averaged over the pose's frames). Two unknowns: $X=\T{B}{W}$ (what we want) and $Y=\T{E}{G}$ (where the tag sits on
+the flange, a by-product). Because every camera is already expressed in $W$, poses seen by \emph{different}
+cameras go into the same problem.
+
+\paragraph{Initial guess.} The equation has the form $A_i\,Y = X\,B_i$ (``robot-world / hand-eye'', $AX=ZB$),
+with $A_i=\T{B}{E}(i)$ and $B_i=\T{W}{C}\T{C}{G}(i)$. OpenCV's \code{calibrateRobotWorldHandEye} (Shah's method)
+solves it in closed form; it takes the inverted pairs $\T{G}{W}(i)$, $\T{E}{B}(i)$ and returns $\T{W}{B}$, $\T{G}{E}$.
+
+\paragraph{Refinement.} The tag corners $\mathbf{g}_k$ ($k=1..4$, $\pm a/2$ for tag size $a$) predicted from the
+\emph{robot} chain are reprojected into the camera and compared with the detected corners $\mathbf{u}_{ick}$:
+\[
+  \min_{X,\,Y}\;\sum_{i}\sum_{c}\sum_{k=1}^{4}
+  \rho\Big(\big\|\,\pi_c\big(\T{W}{C}^{-1}\,X^{-1}\,\T{B}{E}(i)\,Y\,\mathbf{g}_k\big)-\mathbf{u}_{ick}\big\|^2\Big).
+\]
+Output: $\T{B}{W}$ $\to$ \code{calib.json} \code{T\_base\_world}; $Y$, residuals per pose (px, mm, deg) $\to$ the
+\code{handeye} block.
+
+\paragraph{Diagnostics.}
+\begin{itemize}
+  \item \emph{Per-session solves.} A session seen by one camera gives $X$ through that camera only. Two sessions seen
+    by different cameras must give the same $X$; their difference measures the camera$\leftrightarrow$camera error of
+    stage 1 (nov29, screen board: 22\,mm, 0.5$^\circ$).
+  \item \emph{Scale check.} The robot's motion is metric. Fitting a free factor $\sigma$ on the camera translations,
+    $\tv{W}{C}\to\sigma\,\tv{W}{C}$, estimates how wrong the board's square size was ($s_\text{true}\approx\sigma s$).
+    Only observable when the tag is seen by $\ge2$ cameras, and only meaningful with a measured tag size $a$.
+\end{itemize}
+
+% ------------------------------------------------------------------------------------------------- use
+\section{How the calibration is used (\code{scene\_process.py})}\label{sec:use}
+
+\paragraph{Lifting a tracked pixel with depth.} A point tracked at pixel $\mathbf{u}=(u,v)$ in camera $c$, with sensor
+depth $z$ (median in a small window), becomes
+\[
+  \mathbf{p}_C = z\,\begin{bmatrix}\tilde{x}\\ \tilde{y}\\ 1\end{bmatrix},\quad
+  (\tilde{x},\tilde{y}) = \delta_c^{-1}\!\big(\mathbf{K}_c^{-1}\mathbf{u}\big)\ \ (\text{undistort}),
+  \qquad
+  \mathbf{p}_W = \T{W}{C}\,\mathbf{p}_C .
+\]
+Each camera lifts its own points; the two point sets are then simply concatenated in $W$.
+
+\paragraph{Triangulating hands from both cameras.} With undistorted normalised coordinates $(\tilde{x}_c,\tilde{y}_c)$
+of a keypoint in each camera and $\mathbf{P}_c = [\,\R{C}{W}\,|\,\tv{C}{W}\,]$ (rows $\mathbf{P}_c^{(1..3)}$), the
+point $\mathbf{p}_W$ solves the linear system (DLT, least squares over all cameras)
+\[
+  \big(\tilde{x}_c\,\mathbf{P}_c^{(3)} - \mathbf{P}_c^{(1)}\big)\,\mathbf{p}_W = 0,\qquad
+  \big(\tilde{y}_c\,\mathbf{P}_c^{(3)} - \mathbf{P}_c^{(2)}\big)\,\mathbf{p}_W = 0 .
+\]
+This needs only RGB and the extrinsics; depth is used when only one camera sees the hand.
+
+\paragraph{Into the robot frame (to do).} \code{dataset\_io.py} will apply $\mathbf{p}_B=\T{B}{W}\,\mathbf{p}_W$ (and
+$\T{B}{W}\,\T{W}{\text{wrist}}$ for wrist poses) when writing scene episodes. The npz stays in $W$, so a new
+calibration only means rebuilding the dataset, not re-processing.
+
+\paragraph{Depth bias.} With the IR projector off, OAK stereo read 4--8\,\% too far on the table, i.e.\ $z_\text{sensor}
+\approx \beta_c\, z_\text{true}$ with $\beta_\text{oak}=1.08$, $\beta_\text{oak\_1}=1.04$. Lifted points then sit a few
+cm too low and too far from each camera. The calibration itself (RGB only) is unaffected. Fixes: IR projector on
+(default 800\,mA from now on), and/or divide by a measured $\beta_c$.
+
+% ------------------------------------------------------------------------------------------------- summary
+\section{Summary: \code{calib.json}}
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{p{4.2cm} p{2.2cm} p{9.2cm}}
+\toprule
+Field & Transform & Meaning \\
+\midrule
+\code{cameras.<c>.T\_world\_cam} & $\T{W}{C}$ & camera $c$ $\to$ table; its inverse is the extrinsic matrix (stage 1) \\
+\code{cameras.<c>.K}, \code{dist}, \code{size} & --- & intrinsics copied from the device (not estimated) \\
+\code{cameras.<c>.rms\_px} & --- & stage-1 reprojection RMS \\
+\code{board}, \code{checks} & $\T{W}{K}$ & board spec incl.\ height $h$; triangulation check, camera baseline \\
+\code{T\_base\_world} & $\T{B}{W}$ & table $\to$ robot base (stage 2) \\
+\code{handeye.T\_ee\_tag} & $\T{E}{G}$ & tag on the flange (stage 2 by-product) \\
+\code{handeye.residuals}, \code{scale\_check} & --- & per-pose fit quality, scale factor $\sigma$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+Derived, never stored: $\T{C_1}{C_2}=\T{W}{C_1}^{-1}\T{W}{C_2}$ and $\T{B}{C}=\T{B}{W}\T{W}{C}$.
+
+\end{document}

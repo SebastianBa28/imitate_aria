@@ -37,6 +37,14 @@ def camera_info(cam):
     return f"/{cam}/color/camera_info"     # sensor_msgs/CameraInfo (latched), rational_polynomial distortion
 
 
+# object tracker (deploy/nodes/tracker_node.py): live object points from both cameras, fused, robot base frame
+OBJECT_POINTS = "/tracker/object_points"   # sensor_msgs/PointCloud2 in ARM_FRAME: fields x, y, z (float32, NaN =
+                                           # not tracked now), obj_id (uint8); fixed slots per object (station.yaml
+                                           # vision.n_points); stamp = capture time of the newest frame used
+TRACKER_STATE = "/tracker/state"           # std_msgs/String, JSON, latched: idle|initializing|tracking|lost, message
+TRACKER_METRICS = "/tracker/metrics"       # std_msgs/String, JSON per update (latency, valid points per object, ...)
+TRACKER_COMMAND = "/tracker/command"       # std_msgs/String: init (segment + start tracking) | stop
+
 # policy
 POLICY_ACTION_HAND = "/policy/action_hand"         # JointState, published in preview and live
 POLICY_ACTION_ARM = "/policy/action_arm"           # PoseStamped, published in preview and live

@@ -17,6 +17,7 @@ pixi run -e hw real           # ORCA hand + 2 OAK cameras + policy node + dashbo
 |---|---|---|
 | `hand_node` | ORCA v2 via orca_core | in `/right/hand/command`, out `/right/hand/joint_states` (100 Hz), services `/right/hand/estop`, `/right/hand/set_torque` |
 | `oak_node` | both OAK-D Pro cameras `oak`, `oak_1` (depthai 2.x) | per camera `/<cam>/color/image_raw` (960x540 rgb8), `/<cam>/depth/image_raw` (mm, aligned to colour), `/<cam>/color/camera_info` |
+| `tracker_node` | object points: SAM 2 + CoTracker3 online on both cameras, fused (station env, GPU) | out `/tracker/object_points` (PointCloud2, robot frame), `/tracker/state`, `/tracker/metrics`; in `/tracker/command` |
 | arm | external Franka controller (NUC) | in `/right/arm/end_effector_pose_cmd`, out `/right/arm/end_effector_pose` (frame `world`) |
 | `policy_node` | plugin from `station.yaml` (default `DemoPolicy`) | see below |
 | station | `deploy.station.server` | dashboard + API, port 8000 |
@@ -78,6 +79,25 @@ observation, or an exception in the policy, stops the run with status `fault`.
 
 To plug in a trained policy, subclass `deploy.policies.base.Policy` and set `policy.plugin: module:Class`
 (and `policy.checkpoint`) in `config/station.yaml`.
+
+### The trained point-track policy
+
+`deploy.policies.point_track:PointTrackPolicy` runs the model trained on the dataset (object points + hand
+keypoints in, a 3 s chunk of future keypoints out). It needs the object tracker and the `station` pixi env
+(torch, GPU):
+
+1. In `config/station.yaml`: `policy.plugin: deploy.policies.point_track:PointTrackPolicy`, `policy.checkpoint`,
+   and `policy.model` as the model was trained (`keypoints` 5 or 8, `stats` if normalised; the model must have
+   been trained in the robot frame). `vision.enabled: true`.
+2. `pixi run -e station real-vision` (hand, cameras, tracker, policy node, dashboard).
+3. With every object in view of both cameras and the hand clear: **Track objects** on the dashboard (Objects
+   row shows the points per camera), then Start in **Preview** and watch the green action markers.
+4. The tracker refreshes the object points every ~0.8 s (commit-only CoTracker on two cameras); the policy
+   faults if they are older than `vision.stale_s`.
+
+Offline checks: `tools/replay_tracker.py` (a recorded in-scene clip through the live tracker, compared with the
+offline pipeline) and `tools/replay_policy.py` (dataset episodes through the retargeting, or with
+`--checkpoint` through the model).
 
 Safety: the dashboard E-stop stops the policy and releases the hand's torque. It goes through software and the
 network: keep the Franka's physical E-stop and the hand's power within reach.

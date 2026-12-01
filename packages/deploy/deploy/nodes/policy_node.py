@@ -6,13 +6,14 @@ Commands (std_msgs/String on POLICY_COMMAND): start, stop, reset, home, live, pr
 Safety, applied to every action in both modes (so preview shows what live would send):
 hand targets clamped to the ROMs and stepped by at most hand.max_step_deg per tick from the last
 target; arm targets clipped to arm.workspace and stepped by arm.max_step_m / max_step_deg per tick.
-Stale observations (older than *.stale_s) or a policy exception stop the run with status "fault".
+Stale observations (older than *.stale_s; object points: vision.stale_s, when the policy needs them) or a
+policy exception stop the run with status "fault".
 Live only: an arm command is never more than arm.max_lead_m ahead of the measured pose (a stalled or
 lagging arm cannot wind up commands, as in rwr_system's arm init), and start/home refuse when no
 arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other than ARM_FRAME.
 
 Publishes POLICY_STATE (latched JSON) and POLICY_METRICS (JSON per tick):
-latency_ms, loop_hz, obs_age_ms.{hand,arm,<camera>}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
+latency_ms, loop_hz, obs_age_ms.{hand,arm,<camera>,objects}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
 
     python -m deploy.nodes.policy_node
 """
@@ -25,13 +26,13 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, Image, JointState
+from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2
 from std_msgs.msg import String
 
 from deploy import config as cfg
-from deploy.policies.base import CameraFrame, Observation
-from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, pose_from_msg,
-                             pose_msg)
+from deploy.policies.base import CameraFrame, ObjectPoints, Observation
+from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, points_from_msg,
+                             pose_from_msg, pose_msg, stamp_to_sec)
 from imitate_common import contract, hand
 from imitate_common.transforms import quat_normalize, step_pose
 
@@ -63,6 +64,9 @@ class PolicyNode(Node):
         self.hand_q = self.arm = None
         self.t_hand = self.t_arm = None
         self.cams = {cam: CameraFrame() for cam in contract.CAMERAS} if self.policy.needs_images else {}
+        self.needs_objects = bool(getattr(self.policy, "needs_object_points", False))
+        self.objects, self.t_objects = None, None
+        self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
         self.last_hand = self.last_arm = None
         self.last_tick = None
 
@@ -73,6 +77,8 @@ class PolicyNode(Node):
                 self.create_subscription(Image, contract.camera_color(cam), self.on_color(frame), SENSOR_QOS)
                 self.create_subscription(Image, contract.camera_depth(cam), self.on_depth(frame), SENSOR_QOS)
                 self.create_subscription(CameraInfo, contract.camera_info(cam), self.on_info(frame), LATCHED_QOS)
+        if self.needs_objects:
+            self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
         self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
         self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
@@ -111,6 +117,11 @@ class PolicyNode(Node):
             frame.k = np.array(msg.k).reshape(3, 3)
         return cb
 
+    def on_objects(self, msg):
+        xyz, obj_id = points_from_msg(msg)
+        t = stamp_to_sec(msg.header.stamp)             # capture time of the newest camera frame used
+        self.objects, self.t_objects = ObjectPoints(xyz=xyz, obj_id=obj_id, t=t), t
+
     def age(self, t):
         return None if t is None else self.now() - t
 
@@ -126,6 +137,10 @@ class PolicyNode(Node):
                 return "arm pose missing or stale"
             if self.arm_frame != contract.ARM_FRAME:
                 return f"arm pose is in frame {self.arm_frame!r}, commands use {contract.ARM_FRAME!r}"
+        if self.needs_objects:
+            a = self.age(self.t_objects)
+            if a is None or a > self.obj_stale:
+                return "object points missing or stale (is tracker_node tracking?)"
         return None
 
     def arm_controller_reason(self):
@@ -141,7 +156,8 @@ class PolicyNode(Node):
         return Observation(t=self.now(), hand_q=self.hand_q.copy(),
                            arm_pos=self.arm[0].copy() if self.uses_arm else None,
                            arm_quat=self.arm[1].copy() if self.uses_arm else None,
-                           cameras={cam: replace(f) for cam, f in self.cams.items()})
+                           cameras={cam: replace(f) for cam, f in self.cams.items()},
+                           objects=self.objects)
 
     # --- commands -------------------------------------------------------------------------
     def on_command(self, msg):
@@ -251,7 +267,8 @@ class PolicyNode(Node):
                 self.publish_state()
 
         ages = {"hand": self.age(self.t_hand), "arm": self.age(self.t_arm),
-                **{cam: self.age(f.t) for cam, f in self.cams.items()}}
+                **{cam: self.age(f.t) for cam, f in self.cams.items()},
+                **({"objects": self.age(self.t_objects)} if self.needs_objects else {})}
         metrics = {"t": self.now(), "status": self.status, "latency_ms": latency_ms, "loop_hz": loop_hz,
                    "obs_age_ms": {k: None if v is None else v * 1e3 for k, v in ages.items()},
                    "hand_clip_deg": hand_clip, "arm_clip_mm": arm_clip, **info}

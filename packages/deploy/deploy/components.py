@@ -11,7 +11,7 @@ LIVE_AGE_S = 2.5        # a component's topic newer than this means it runs (pol
 
 @dataclass(frozen=True)
 class Component:
-    name: str               # short key used by the dashboard: hand, cameras, policy
+    name: str               # short key used by the dashboard: hand, cameras, tracker, policy
     module: str             # python -m <module>
     title: str
     topic: str              # a topic it publishes: live means it is running, wherever it was started
@@ -29,13 +29,16 @@ class Component:
         return cmd
 
 
-def components(calibrate=False, policy=True):
-    """The station's processes, in start order. The arm is not one of them: its controller runs on the NUC."""
+def components(calibrate=False, policy=True, tracker=False):
+    """The station's processes, in start order. The arm is not one of them: its controller runs on the NUC.
+    tracker: the object tracker (needs the pixi `vision` env and a GPU)."""
     out = [
         Component("hand", "deploy.nodes.hand_node", "Hand (ORCA)", contract.HAND_STATE,
                   (f"calibrate:={str(calibrate).lower()}",)),
         Component("cameras", "deploy.nodes.oak_node", "Cameras (OAK-D Pro x2)", contract.camera_color(contract.CAMERAS[0])),
     ]
+    if tracker:
+        out.append(Component("tracker", "deploy.nodes.tracker_node", "Object tracker", contract.TRACKER_STATE))
     if policy:
         out.append(Component("policy", "deploy.nodes.policy_node", "Policy node", contract.POLICY_STATE))
     return out

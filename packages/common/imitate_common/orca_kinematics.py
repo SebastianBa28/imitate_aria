@@ -73,6 +73,34 @@ class OrcaHand:
         J = np.stack([np.cross(a, p - o) for a, o in zip(axes, origins)], axis=1)
         return p, J
 
+    def finger_points(self, finger, q):
+        """(n, 3) positions along one finger in the base frame for joint vector q (17,): each joint of its chain
+        (where the joint sits, before its rotation), the fixed fingertip joint last."""
+        q = np.asarray(q, dtype=np.float64)
+        T, out = np.eye(4), []
+        for j in self.chain[finger]:
+            T = T @ j.origin
+            out.append(T[:3, 3].copy())
+            if j.type == "revolute":
+                R = np.eye(4)
+                R[:3, :3] = _axis_angle_matrix(j.axis, q[self.joint_index[j.name]])
+                T = T @ R
+        return np.array(out)
+
+    def joint_axis(self, finger, joint, q):
+        """Rotation axis (3,) of one joint of `finger` in the base frame, for joint vector q (17,)."""
+        q = np.asarray(q, dtype=np.float64)
+        T = np.eye(4)
+        for j in self.chain[finger]:
+            T = T @ j.origin
+            if j.name == joint:
+                return T[:3, :3] @ j.axis
+            if j.type == "revolute":
+                R = np.eye(4)
+                R[:3, :3] = _axis_angle_matrix(j.axis, q[self.joint_index[j.name]])
+                T = T @ R
+        raise ValueError(f"{joint} is not in the {finger} chain")
+
     def fingertips(self, q):
         """(5, 3) fingertip positions in the base frame, FINGERS order."""
         q = np.asarray(q, dtype=np.float64)

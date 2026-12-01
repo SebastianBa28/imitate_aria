@@ -94,6 +94,9 @@ function setupControls() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !e.repeat) { e.preventDefault(); estop(); }
   });
+  document.querySelectorAll("[data-tracker]").forEach((btn) => {
+    btn.addEventListener("click", () => send("tracker", btn.dataset.tracker));
+  });
   document.querySelectorAll("[data-policy]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const cmd = btn.dataset.policy;
@@ -149,6 +152,24 @@ function setupControls() {
 
 // --- policy panel ---------------------------------------------------------------------------
 const POLICY_TONE = { idle: "muted", running: "good", homing: "warning", fault: "critical" };
+
+function renderTracker() {
+  const t = state.tracker || {};
+  const st = $("t-status");
+  st.replaceChildren();
+  const badge = document.createElement("span");
+  badge.className = "status";
+  badge.dataset.s = t.status === "tracking" ? "running" : t.status === "lost" ? "fault" : t.status === "initializing" ? "homing" : "idle";
+  badge.textContent = t.status || "no tracker_node";
+  st.appendChild(badge);
+  const msg = $("t-message");
+  msg.hidden = !t.message;
+  msg.textContent = t.message || "";
+  msg.dataset.level = t.status === "lost" || (t.message || "").includes("failed") ? "warn" : "info";
+  document.querySelectorAll("[data-tracker]").forEach((b) => {
+    b.disabled = !state.connected || !t.status || (b.dataset.tracker === "init" && t.status === "initializing");
+  });
+}
 
 function renderPolicy() {
   const p = state.policy || {};
@@ -793,6 +814,7 @@ function connect() {
     updateDerived();
     state.health = m.health;
     state.policy = m.policy || {};
+    state.tracker = m.tracker || {};
     state.procs = m.processes || [];
     addLogs(m.logs);
     if (m.events.length) {
@@ -821,6 +843,7 @@ function frame(ts) {
       renderConn();
       renderProcesses();
       renderPolicy();
+      renderTracker();
       renderHealth();
       renderCameraRates();
     }

@@ -3,6 +3,7 @@
 #   cd packages/deploy
 #   pixi run test            # unit tests
 #   pixi run -e hw real      # ORCA hand + 2 OAK cameras + dashboard (the Franka controller runs on the NUC)
+#   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
 [workspace]
@@ -44,9 +45,28 @@ pyserial = "*"
 orca_core = "==0.5.2"
 depthai = "==2.32.0.0"   # Luxonis OAK-D Pro (deploy/nodes/oak_node.py); 2.x API, same pin as the in-scene recorder
 
+# --- vision + trained policy: torch on the GPU (tracker_node, PointTrackPolicy) ------------------
+# CUDA 12.8 wheels (the RTX 50 series needs sm_120); the uv env at the repo root uses the same index.
+[feature.vision.system-requirements]
+cuda = "12.8"
+
+[feature.vision.dependencies]
+pillow = "*"
+
+[feature.vision.pypi-dependencies]
+torch = { version = ">=2.7", index = "https://download.pytorch.org/whl/cu128" }
+torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu128" }
+transformers = ">=4.56"   # Grounding DINO + SAM 2 (Sam2Model); weights in the HF cache
+av = "*"                  # tools/replay_tracker.py reads packed recordings
+
+[feature.vision.tasks]
+real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }
+replay-tracker = "python tools/replay_tracker.py"
+
 [environments]
 default = { solve-group = "main" }
 hw = { features = ["hw"], solve-group = "main" }
+station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
 
 [tasks]
 test = "pytest -q tests ../common/tests"

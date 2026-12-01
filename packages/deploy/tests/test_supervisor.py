@@ -199,6 +199,8 @@ def test_components():
     assert comps[1].module == "deploy.nodes.oak_node"
     assert components(calibrate=True)[0].params == ("calibrate:=true",)
     assert [c.name for c in components(policy=False)] == ["hand", "cameras"]
+    assert [c.name for c in components(tracker=True)] == ["hand", "cameras", "tracker", "policy"]
+    assert components(tracker=True)[2].module == "deploy.nodes.tracker_node"
 
 
 def test_liveness():
