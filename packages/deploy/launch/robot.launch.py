@@ -34,7 +34,8 @@ def setup(context):
     if sim and os.environ.get("ROS_DOMAIN_ID") == "7":
         raise RuntimeError("sim:=true on ROS_DOMAIN_ID 7 (the real Franka's): use another domain (pixi task: 42)")
     comps = components(calibrate=get("calibrate") == "true", policy=get("policy") == "true", tracker=tracker == "true",
-                       sim=sim, viewer=get("viewer") == "true")
+                       sim=sim, viewer=get("viewer") == "true",
+                       controls=get("controls") == "true")
     nodes = [process(c.argv(), c.label) for c in comps]
     if get("station") == "true":
         nodes.append(process([sys.executable, "-m", "deploy.station.server"], "station"))
@@ -49,5 +50,7 @@ def generate_launch_description():
         DeclareLaunchArgument("tracker", default_value="auto", description="object tracker: true, false or auto (vision.enabled)"),
         DeclareLaunchArgument("sim", default_value="false", description="MuJoCo simulation instead of the hardware"),
         DeclareLaunchArgument("viewer", default_value="true", description="sim: open the MuJoCo window"),
+        DeclareLaunchArgument("controls", default_value="false",
+                              description="sim: the setup window (place objects, arm start, run the policy)"),
         OpaqueFunction(function=setup),
     ])

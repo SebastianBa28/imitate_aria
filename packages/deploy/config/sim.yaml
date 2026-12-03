@@ -12,6 +12,11 @@ station:
 sim:
   reflexes: false                   # true: stop the arm on self-collision / > 60 N / joint limits, like libfranka
                                     # (until /sim/recover); false: only log contacts and unreachable commands
-  start: palm_level                 # start with the palm level (ORCA wrist -65), as the palm controller expects
-  palm_start: [0.55, 0.0, 0.30]     # palm-triangle centre at the start (m, robot base frame); lower and the open
-                                    # thumb, hanging down from a level palm, starts within the table margin
+  start: palm_level                 # start with the palm pose below (ORCA wrist from -65, as the palm controller does)
+  palm_start: [0.50, 0.0, 0.30]     # palm-triangle centre at the start (m, robot base frame)
+  palm_start_rpy: [0.0, 20.0, 0.0]  # roll, pitch (+ = fingertips down), yaw (deg) from the level palm, fingers +x.
+                                    # The most natural reachable start found (2026-12-03): arm posture closest to
+                                    # Franka's ready pose, 0.35 rad from its joint limits, 4 cm collision clearance
+  objects:                          # start (x, y in m, yaw in deg), vision.prompts order; the setup window moves them
+    - {xy: [0.40, 0.20], yaw: 0}    # cube, left
+    - {xy: [0.62, -0.10], yaw: 0}   # tray, in front

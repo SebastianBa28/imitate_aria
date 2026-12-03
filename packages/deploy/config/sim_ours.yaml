@@ -1,0 +1,9 @@
+# Our trained model (VN-transformer) in the sim, on top of config/sim.yaml (pixi run -e sim-policy sim-ours).
+# The sim publishes the cube/tray ground-truth points as the tracker would; the model's 8 keypoints drive the palm
+# controller (deploy/policies/palm_track.py), the one the sliders test.
+policy:
+  plugin: deploy.policies.palm_track:PalmTrackPolicy
+  checkpoint: ../policy/policies/policy_best.pt     # train.py, Dec 1, robot frame, not normalised
+  model: {module: "deploy.policies.models.vn_transformer:Policy"}
+  retarget: {wrist_deg: -65.0}                       # palm level, as with the sliders
+  chunk: {execute_steps: 5, reach_tol_m: 0.015, reach_timeout_s: 1.0}    # play 0.5 s of each 3 s chunk (palm_track.py)

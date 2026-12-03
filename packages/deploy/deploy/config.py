@@ -1,6 +1,6 @@
 """Loads config/station.yaml (or $IMITATE_DEPLOY_CONFIG). Relative paths resolve against packages/deploy/.
 
-$IMITATE_DEPLOY_OVERRIDES: a yaml merged on top (nested keys replace only themselves), e.g. config/sim.yaml for the
+$IMITATE_DEPLOY_OVERRIDES: a yaml (or several, a.yaml:b.yaml) merged on top (nested keys replace only themselves), e.g. config/sim.yaml for the
 simulation, so the station's settings are kept in one file."""
 import os
 from pathlib import Path
@@ -16,9 +16,10 @@ def load(path=None):
     with open(path) as f:
         conf = yaml.safe_load(f)
     overrides = os.environ.get("IMITATE_DEPLOY_OVERRIDES")
-    if overrides:
-        with open(resolve(overrides)) as f:
-            merge(conf, yaml.safe_load(f) or {})
+    for o in (overrides or "").split(os.pathsep):   # several files: a:b, merged in that order
+        if o:
+            with open(resolve(o)) as f:
+                merge(conf, yaml.safe_load(f) or {})
     return conf
 
 

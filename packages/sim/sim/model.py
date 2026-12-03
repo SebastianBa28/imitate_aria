@@ -64,7 +64,8 @@ SCENE_CONTYPE, SCENE_CONAFF = 1, 3
 
 DEFAULTS = {
     "timestep": 0.001,
-    "table": {"size": [0.5, 0.6], "center": [0.55, 0.0], "board_z_m": 0.005},
+    # x 0.15-1.0, y +-0.55: room to place the objects anywhere the arm reaches without them falling off
+    "table": {"size": [0.85, 1.1], "center": [0.575, 0.0], "board_z_m": 0.005},
     "arm": {"damping": 1.0, "armature": 0.1},
     # the wrist carries the whole palm + fingers on a lever: with the finger gains it sagged ~10 deg
     "hand": {"kp": 1.5, "kv": 0.03, "force": 1.0, "damping": 0.02, "armature": 0.002,

@@ -13,10 +13,11 @@ Replaces, with the same topics, rates and message types:
 Extra: /sim/state (latched JSON: reflex, contacts), services /sim/recover and /sim/reset (std_srvs/Trigger). The
 viewer draws the policy's keypoint targets (POLICY_KEYPOINTS: green fingertips, blue wrist/knuckles).
 Start pose: station.yaml `sim.start` = "palm_level" (the palm controller's level palm at `sim.palm_start`, ORCA wrist at
--65 deg) or the start_flange / start_quat parameters (flange pointing down).
+-65 deg; `sim.palm_start_quat` and `sim.objects` give another palm orientation and object placement, e.g. a demo's
+first frame from packages/sim/episode_start.py) or the start_flange / start_quat parameters (flange pointing down).
 Run on a ROS domain other than 7 (the pixi `sim` task uses 42): these are the real robot's topic names.
 
-    python -m deploy.nodes.sim_node --ros-args -p viewer:=true
+    python -m deploy.nodes.sim_node --ros-args -p viewer:=true [-p controls:=true]   # controls: the setup window
 """
 import json
 import sys
@@ -42,12 +43,15 @@ if str(SIM_ROOT) not in sys.path:
     sys.path.insert(0, str(SIM_ROOT))
 from sim.robot import SimStation  # noqa: E402
 
+from deploy.sim_controls import OBJECTS_TOPIC, SETUP_TOPIC, palm_rotation, palm_rpy  # noqa: E402
+
 
 class SimNode(Node):
     def __init__(self):
         super().__init__("sim_node")
         self.conf = cfg.load()
         self.declare_parameter("viewer", False)
+        self.declare_parameter("controls", False)
         self.declare_parameter("objects", True)
         self.declare_parameter("start_flange", [0.45, 0.0, 0.40])
         self.declare_parameter("start_quat", [1.0, 0.0, 0.0, 0.0])
@@ -56,7 +60,7 @@ class SimNode(Node):
         self.start = (np.array(self.get_parameter("start_flange").value, dtype=np.float64),
                       np.array(self.get_parameter("start_quat").value, dtype=np.float64))
         self.lock = threading.Lock()
-        self.station = SimStation(self.conf, sim_conf=None if objects else {"objects": []},
+        self.station = SimStation(self.conf, sim_conf=self._objects_conf() if objects else {"objects": []},
                                   start_flange=self.start[0], start_quat=self.start[1])
         self.objects = objects and len(self.station.obj_bodies) > 0
         self.station.reflexes = bool((self.conf.get("sim") or {}).get("reflexes", False))
@@ -66,6 +70,8 @@ class SimNode(Node):
         self.start_q = self._start_posture()
         if self.start_q is not None:
             self.station.reset(hand_q=self.start_q[1], q_arm=self.start_q[0])
+        self.obj_start = None      # [(x, y, yaw deg), ...] from /sim/setup; None = where the model put them
+        self.setup_msg = "start pose from the config"
         self.keypoints = None
         m = self.station.m
         self.hand_gains = (m.actuator_gainprm[self.station.hand_acts].copy(),
@@ -87,6 +93,8 @@ class SimNode(Node):
         self.create_service(SetBool, contract.HAND_TORQUE, self.on_torque)
         self.create_service(Trigger, "/sim/recover", self.on_recover)
         self.create_service(Trigger, "/sim/reset", self.on_reset)
+        self.create_subscription(String, SETUP_TOPIC, self.on_setup, 10)
+        self.create_subscription(String, OBJECTS_TOPIC, self.on_objects, 10)
         # (period s, publisher): driven from the physics loop on the wall clock, not ROS timers, which the busy
         # physics thread delays (policy_node faults on observations older than 0.2 s, as it should)
         self.schedule = [(1.0 / self.conf["hand"]["state_hz"], self.publish_hand),
@@ -98,6 +106,16 @@ class SimNode(Node):
         self.get_logger().info(f"sim: arm at {self.start[0].tolist()}, objects {'on' if self.objects else 'off'}, "
                                f"viewer {'on' if self.viewer_on else 'off'}")
 
+    def _objects_conf(self):
+        """sim.objects (a list of {xy, yaw} in vision.prompts order, e.g. from packages/sim/episode_start.py) moves the
+        default objects; None = the defaults in packages/sim/sim/model.py."""
+        over = (self.conf.get("sim") or {}).get("objects")
+        if not over:
+            return None
+        from sim.model import DEFAULTS
+
+        return {"objects": [dict(d, **o) for d, o in zip(DEFAULTS["objects"], over)]}
+
     def _start_posture(self):
         """(arm q, hand q) for sim.start = palm_level, else None (start_flange / start_quat)."""
         sc = self.conf.get("sim") or {}
@@ -105,17 +123,23 @@ class SimNode(Node):
             return None
         from imitate_common.collision import CollisionModel
         from imitate_common.hand_points import PalmTriangleHand
-        from sim.robot import arm_ik_clear
+        from imitate_common.transforms import quat_to_matrix
+        from sim.robot import arm_ik_natural
 
         wrist = float(sc.get("wrist_deg", -65.0))
         ph = PalmTriangleHand(self.conf["arm"]["T_flange_mount"], wrist_deg=wrist)
         T = np.eye(4)
         T[:3, :3] = [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]   # palm down, fingers forward (+x)
+        if sc.get("palm_start_quat") is not None:                          # e.g. a demo's start (episode_start.py)
+            T[:3, :3] = quat_to_matrix(sc["palm_start_quat"])
+        elif sc.get("palm_start_rpy") is not None:
+            T[:3, :3] = palm_rotation(*sc["palm_start_rpy"])
         T[:3, 3] = sc.get("palm_start", [0.55, 0.0, 0.30])
+        wrist_q = ph.split_pitch(ph.pitch_from_triangle(T))[0]             # as the palm controller will command it
         q_hand = hand.NEUTRAL_RAD.copy()
-        q_hand[hand.JOINT_NAMES.index("wrist")] = ph.wrist_q
+        q_hand[hand.JOINT_NAMES.index("wrist")] = wrist_q
         guard = CollisionModel(self.conf["arm"]["T_flange_mount"], table_z=self.station.info["z_table"])
-        q_arm, _, margin, clear = arm_ik_clear(*ph.flange_for(T), guard, q_hand)
+        q_arm, _, margin, clear = arm_ik_natural(*ph.flange_for(T, wrist_q), guard, q_hand)
         if q_arm is None:
             self.get_logger().error("sim.start palm_level: no arm posture reaches it; starting at start_flange")
             return None
@@ -174,10 +198,93 @@ class SimNode(Node):
             self.station.reset(*self.start)
             if self.start_q is not None:
                 self.station.reset(hand_q=self.start_q[1], q_arm=self.start_q[0])
+            self._place_objects()
             self.reanchor = True
         self._set_hand_torque(True)
         response.success, response.message = True, "reset to the start pose"
         return response
+
+    def on_setup(self, msg):
+        """/sim/setup (the controls window): {"palm": [x, y, z], "rpy": [deg], "objects" (optional): [[x, y, yaw deg], ...]}:
+        objects there, the arm in a posture holding the palm triangle at that pose (ORCA wrist as the palm controller
+        would command it), at rest."""
+        from imitate_common.collision import CollisionModel
+        from imitate_common.hand_points import PalmTriangleHand
+        from sim.robot import arm_ik_natural
+
+        try:
+            g = json.loads(msg.data)
+            T = np.eye(4)
+            T[:3, :3], T[:3, 3] = palm_rotation(*g["rpy"]), g["palm"]
+            ph = PalmTriangleHand(self.conf["arm"]["T_flange_mount"],
+                                  wrist_deg=float((self.conf.get("sim") or {}).get("wrist_deg", -65.0)))
+            wrist_q = ph.split_pitch(ph.pitch_from_triangle(T))[0]
+            q_hand = hand.NEUTRAL_RAD.copy()
+            q_hand[hand.JOINT_NAMES.index("wrist")] = wrist_q
+            guard = CollisionModel(self.conf["arm"]["T_flange_mount"], table_z=self.station.info["z_table"])
+            q_arm, _, margin, clear = arm_ik_natural(*ph.flange_for(T, wrist_q), guard, q_hand)
+        except Exception as e:   # a bad message must not kill the sim
+            self.setup_msg = f"setup failed: {e!r}"
+            self.get_logger().error(self.setup_msg)
+            return
+        if g.get("objects") is not None:
+            self.obj_start = [tuple(o) for o in g["objects"]]
+        with self.lock:
+            if q_arm is not None:
+                self.start_q = (q_arm, q_hand)
+                self.station.reset(hand_q=q_hand, q_arm=q_arm)
+            self._place_objects()
+            self.reanchor = True
+        if q_arm is None:
+            self.setup_msg = "objects placed; the arm cannot reach that palm pose (it stays where it was)"
+            self.get_logger().warning(self.setup_msg)
+        else:
+            self.setup_msg = (f"placed; arm posture {margin:.2f} rad from its joint limits, "
+                              f"{clear * 100:.1f} cm collision clearance" + ("  (tight)" if margin < 0.1 or clear < 0 else ""))
+            self.get_logger().info(f"setup: {self.setup_msg}")
+
+    def on_objects(self, msg):
+        """/sim/objects (the setup window's map): [[x, y, yaw deg], ...], applied at once, the arm untouched."""
+        try:
+            objs = [tuple(float(v) for v in o) for o in json.loads(msg.data)]
+        except Exception as e:
+            self.get_logger().error(f"/sim/objects: {e!r}")
+            return
+        with self.lock:
+            self.obj_start = objs
+            self._place_objects()
+
+    def _place_objects(self):
+        """Objects at self.obj_start (x, y, yaw deg), at rest on the table; nothing when unset. Under self.lock."""
+        import mujoco
+
+        if not self.obj_start:
+            return
+        st = self.station
+        for b, (x, y, yaw) in zip(st.obj_bodies, self.obj_start):
+            j = st.m.body_jntadr[b]
+            qa, va = st.m.jnt_qposadr[j], st.m.jnt_dofadr[j]
+            h = np.deg2rad(yaw) / 2
+            st.d.qpos[qa:qa + 2] = x, y
+            st.d.qpos[qa + 3:qa + 7] = np.cos(h), 0.0, 0.0, np.sin(h)
+            st.d.qvel[va:va + 6] = 0.0
+        mujoco.mj_forward(st.m, st.d)
+
+    def controls_initial(self):
+        """Slider values for the controls window: the current objects and start palm pose."""
+        from imitate_common.hand_points import PalmTriangleHand
+
+        st = self.station
+        objs = []
+        for pos, q in st.object_poses():
+            objs.append([float(pos[0]), float(pos[1]), float(np.rad2deg(2 * np.arctan2(q[3], q[0])))])
+        T = PalmTriangleHand.triangle_pose(st.keypoints())
+        sc, mc = self.conf.get("sim") or {}, st.info["sim_conf"]
+        return {"objects": objs, "palm": [float(v) for v in T[:3, 3]], "rpy": palm_rpy(T[:3, :3]),
+                "default_palm": list(sc.get("palm_start", [0.50, 0.0, 0.30])),
+                "default_rpy": list(sc.get("palm_start_rpy", [0.0, 0.0, 0.0])),
+                "table": {"size": list(mc["table"]["size"]), "center": list(mc["table"]["center"])},
+                "halves": [list(o["half"][:2]) for o in mc["objects"]]}
 
     # --- outputs ------------------------------------------------------------------------------------------
     def stamp(self):
@@ -238,7 +345,7 @@ class SimNode(Node):
     def publish_state(self):
         with self.lock:
             st = self.station
-            state = {"t": round(st.t, 2), "reflex": st.reflex, "hand_torque": self.hand_on,
+            state = {"t": round(st.t, 2), "reflex": st.reflex, "hand_torque": self.hand_on, "setup": self.setup_msg,
                      "contacts": sorted({f"{a} / {b}" for a, b in st.contacts}),
                      "self_contacts": sorted({f"{a} / {b}" for a, b in st.self_contacts})}
         if state["reflex"] and (self.last_state or {}).get("reflex") != state["reflex"]:
@@ -303,6 +410,14 @@ def main():
     executor.add_node(node)
     spin = threading.Thread(target=executor.spin, daemon=True)
     spin.start()
+    if node.get_parameter("controls").value:
+        import multiprocessing as mp
+
+        from deploy.sim_controls import window
+
+        with node.lock:
+            initial = node.controls_initial()
+        mp.get_context("spawn").Process(target=window, args=(initial,), daemon=True).start()
     try:
         node.run()
     except KeyboardInterrupt:

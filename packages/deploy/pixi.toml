@@ -5,6 +5,7 @@
 #   pixi run -e hw real      # ORCA hand + 2 OAK cameras + dashboard (the Franka controller runs on the NUC)
 #   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
 #   pixi run -e sim sim      # the same station against the MuJoCo simulation (packages/sim), ROS domain 42
+#   pixi run -e sim-policy sim-ours   # (or sim-aina) a trained model in the simulation
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
 [workspace]
@@ -72,11 +73,17 @@ mujoco = ">=3.2"
 # never domain 7 (the real Franka's): the sim publishes the robot's own topics
 sim = { cmd = "ros2 launch launch/robot.launch.py sim:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml" } }
 
+# --- a trained model in the simulation: sim + torch (deploy/policies/palm_track.py) --------------------------------
+[feature.model.tasks]
+sim-ours = { cmd = "ros2 launch launch/robot.launch.py sim:=true controls:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml:config/sim_ours.yaml" } }
+sim-aina = { cmd = "ros2 launch launch/robot.launch.py sim:=true controls:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml:config/sim_aina.yaml" } }
+
 [environments]
 default = { solve-group = "main" }
 hw = { features = ["hw"], solve-group = "main" }
 station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
 sim = { features = ["sim"], solve-group = "main" }
+sim-policy = { features = ["sim", "vision", "model"], solve-group = "station" }   # torch, as the station env
 
 [tasks]
 test = "pytest -q tests ../common/tests"

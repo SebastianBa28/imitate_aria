@@ -79,6 +79,24 @@ def arm_ik_clear(pos, quat, guard, hand_q, min_margin=0.2, seeds=300, seed=0, to
     return best or fallback or (None, np.inf, -np.inf, -np.inf)
 
 
+def arm_ik_natural(pos, quat, guard, hand_q, min_margin=0.25, min_clear=0.02, seeds=40, seed=0, tol=2e-3):
+    """A natural posture for this flange pose: of the IK solutions at least min_margin rad from the joint limits and
+    min_clear m from any collision, the one closest to Franka's ready pose (READY_Q, tried first). Falls back to
+    arm_ik_clear (most clearance). Returns (q, error, joint margin, clearance m)."""
+    panda = Panda()
+    rng = np.random.default_rng(seed)
+    best = None
+    for i in range(seeds):
+        q, err = panda.ik(pos, quat, q_start=READY_Q if i == 0 else rng.uniform(panda.lower, panda.upper), iters=300)
+        if err >= tol:
+            continue
+        m, c = joint_margin(q), guard.clearance(q, hand_q)[0]
+        d = float(np.linalg.norm(q - READY_Q))
+        if m >= min_margin and c >= min_clear and (best is None or d < best[0]):
+            best = (d, q, err, m, c)
+    return best[1:] if best else arm_ik_clear(pos, quat, guard, hand_q, seeds=seeds, seed=seed, tol=tol)
+
+
 @dataclass
 class ImpedanceGains:
     k_trans: float = 400.0     # N/m

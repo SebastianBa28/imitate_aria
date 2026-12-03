@@ -37,6 +37,31 @@ The terminal shows `contact: <part> / <object>`, `self-collision: ...`, `pose ou
 contact, so the hand can grasp. Stop with Ctrl-C (takes ~10 s). Settings for the sim: `packages/deploy/config/sim.yaml`
 (merged over `station.yaml`).
 
+**A trained model instead of the sliders** (everything about it, findings and the open problem: [TRAINED_POLICY.md](TRAINED_POLICY.md)) (once: `pixi install -e sim-policy`, adds CUDA torch):
+```bash
+pixi run -e sim-policy sim-ours     # our VN-transformer (../policy/policies/policy_best.pt)
+pixi run -e sim-policy sim-aina     # AINA (../policy/policies/aina_best.pt)
+```
+A **"Sim setup" window** opens with the viewer. Its top-view map (robot at the bottom, x forward = up): drag the cube or
+the tray, the mouse wheel over one turns it, and it moves in the sim at once (as do their sliders); drag the blue
+palm marker to set the arm's start x, y. **Move arm** puts the arm in a natural posture holding that palm pose (z,
+roll, pitch (+ = fingertips down), yaw from the sliders; the status line says how tight it is, or that it cannot be
+reached); **Default arm** = the config's start (palm at 0.50, 0, 0.30, fingertips 20 deg down: the most natural
+reachable start found, posture near Franka's ready pose); **Run policy** = Reset + Live + Start; **Stop**. The table
+is 85 x 110 cm (x 0.15-1.0, y +-0.55). (The dashboard at
+http://127.0.0.1:8001 has the same Live/Start buttons in its Policy card.) The sim publishes the
+cube's and tray's exact surface points as the tracker would; the policy (`deploy/policies/palm_track.py:PalmTrackPolicy`
+= `PointTrackPolicy` with its 8 predicted keypoints going to the palm controller, wrist -65) picks 500 at Start.
+Settings: `config/sim_ours.yaml` / `sim_aina.yaml`, merged over `sim.yaml`.
+
+The start matters more than anything else: the models read where the hand is relative to the objects as the task's
+phase. From the sliders' start (palm at x 0.55, fingertips past both objects, where demos only are after the drop)
+both models head for the tray; from a demo's own start they head for the cube (2026-12-03, open loop on 12 episodes and
+closed loop in the sim; the sim's all-faces object points made little difference). So these tasks start from a
+recorded episode's first frame, `config/sim_episode.yaml` (objects where they were, the palm where the human hand
+started), written by `uv run python packages/sim/episode_start.py --episode 5`. Episode 5 (cube left, tray in front,
+hand on the right) is one of the few starts the arm can reach, and only just: joint 2 at its limit, link 1 near link 6.
+
 ### B. Standalone, no ROS (uv env)
 
 From the repo root with the `.venv` active (`uv sync` installs `mujoco`), viewer + slider window:
