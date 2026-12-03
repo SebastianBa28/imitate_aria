@@ -61,7 +61,9 @@ DEFAULTS = {
     "timestep": 0.001,
     "table": {"size": [0.5, 0.6], "center": [0.55, 0.0], "board_z_m": 0.005},
     "arm": {"damping": 1.0, "armature": 0.1},
-    "hand": {"kp": 1.5, "kv": 0.03, "force": 1.0, "damping": 0.02, "armature": 0.002},
+    # the wrist carries the whole palm + fingers on a lever: with the finger gains it sagged ~10 deg
+    "hand": {"kp": 1.5, "kv": 0.03, "force": 1.0, "damping": 0.02, "armature": 0.002,
+             "wrist_kp": 30.0, "wrist_kv": 0.5, "wrist_force": 6.0},
     # objects in vision.prompts order: box half-sizes (m), mass, start position on the table (x, y), yaw (deg)
     "objects": [
         {"shape": "cube", "half": [0.0285, 0.0285, 0.0285], "mass": 0.09, "xy": [0.45, 0.12], "yaw": 20},
@@ -223,9 +225,11 @@ def build(conf, sim_conf=None):
                           ctrlrange=[-effort[n], effort[n]])
     for n in hand.JOINT_NAMES:
         a = spec.add_actuator(name=f"hand_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT)
-        a.set_to_position(kp=hc["kp"], kv=hc["kv"])
+        is_wrist = n == "wrist"
+        a.set_to_position(kp=hc["wrist_kp" if is_wrist else "kp"], kv=hc["wrist_kv" if is_wrist else "kv"])
         a.ctrlrange = list(rom[n])
-        a.forcerange = [-hc["force"], hc["force"]]
+        f = hc["wrist_force" if is_wrist else "force"]
+        a.forcerange = [-f, f]
 
     # --- objects (free bodies on the table)
     for k, oc in enumerate(sc["objects"]):

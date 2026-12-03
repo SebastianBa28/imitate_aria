@@ -167,3 +167,89 @@ class RobotHand:
         res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=self.wrist_q)
         T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(self.wrist_q))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
+
+
+class PalmTriangleHand:
+    """The arm + ORCA forearm + palm as one rigid body, the fingers apart (no weights, no whole-body IK).
+
+    The body's control frame is the palm triangle: origin at the centroid of the wrist and the index/pinky knuckle
+    keypoints, axes from transforms.wrist_frame on those three points (the palm axes: +z towards the knuckles, +x
+    index -> pinky, +y out of the palm). The ORCA wrist joint is held at `wrist_deg` (default -65: with the forearm
+    angled down, the palm hangs level), so the flange follows the triangle rigidly. Each finger is solved on its own
+    from its fingertip target in the palm frame (HandIK).
+
+    On the ORCA the triangle is taken at q = 0 (knuckles at zero abduction), so it is fixed in the palm.
+
+    Pitch split (`split_pitch`): the ORCA wrist turns the palm about its own index-pinky axis (`pitch_axis`, in the
+    triangle frame; + = fingertips towards the palm side). A pitch about that axis goes to the wrist first, as far
+    as its range allows; the rest stays in the triangle orientation, so the flange pose (`flange_for` at that wrist
+    angle) makes the arm take it. At -65 deg the wrist is at its lower limit: fingertips-towards-palm pitch has
+    100 deg of wrist, the other way is all arm.
+    """
+
+    def __init__(self, T_flange_mount, wrist_deg=-65.0, scaler=None, ik=None, model=None):
+        self.model = model or OrcaHand()
+        self.wrist_q = float(np.deg2rad(wrist_deg))
+        self.scaler = scaler or HandScaler(model=self.model)
+        self.ik = ik or HandIK(self.model)
+        k = orca_keypoints(np.zeros(hand.NUM_JOINTS), self.model)
+        self.T_palm_tri = wrist_frame(k[WRIST], k[INDEX_KNUCKLE], k[PINKY_KNUCKLE])
+        self.T_palm_tri[:3, 3] = k[[WRIST, INDEX_KNUCKLE, PINKY_KNUCKLE]].mean(0)
+        self.T_flange_mount = list(T_flange_mount)
+        self.T_flange_palm = flange_to_palm(T_flange_mount, self.wrist_q, self.model)
+        self.T_flange_tri = self.T_flange_palm @ self.T_palm_tri
+        self.wrist_lo, self.wrist_hi = (float(np.deg2rad(v)) for v in hand.ROM_DEG["wrist"])
+        # the wrist's rotation axis in the triangle frame: R_flange_palm(w + d) = R_flange_palm(w) @ Rot(a, d)
+        d = 1e-6
+        R = flange_to_palm(T_flange_mount, 0.0, self.model)[:3, :3].T @ flange_to_palm(T_flange_mount, d, self.model)[:3, :3]
+        a = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * d)
+        self.pitch_axis = self.T_palm_tri[:3, :3].T @ (a / np.linalg.norm(a))
+        self._tri = {}
+
+    def T_flange_tri_at(self, wrist_q):
+        key = round(float(wrist_q), 9)
+        if key not in self._tri:
+            if len(self._tri) > 512:
+                self._tri.clear()
+            self._tri[key] = flange_to_palm(self.T_flange_mount, key, self.model) @ self.T_palm_tri
+        return self._tri[key]
+
+    def split_pitch(self, pitch):
+        """pitch (rad, about pitch_axis, from the held wrist angle) -> (wrist angle to command, pitch left for the
+        arm): the wrist takes what its range of motion allows."""
+        w = float(np.clip(self.wrist_q + pitch, self.wrist_lo, self.wrist_hi))
+        return w, pitch - (w - self.wrist_q)
+
+    @staticmethod
+    def triangle_pose(pts):
+        """T_ref_tri (4x4) from (>= 8, 3) keypoints in frame ref."""
+        T = wrist_frame(pts[WRIST], pts[INDEX_KNUCKLE], pts[PINKY_KNUCKLE])
+        T[:3, 3] = pts[[WRIST, INDEX_KNUCKLE, PINKY_KNUCKLE]].mean(0)
+        return T
+
+    def flange_for(self, T_base_tri, wrist_q=None):
+        """Flange (pos, quat (x, y, z, w)) that puts the palm triangle at T_base_tri, the ORCA wrist at wrist_q
+        (default: the held angle)."""
+        T_ft = self.T_flange_tri if wrist_q is None else self.T_flange_tri_at(wrist_q)
+        T = T_base_tri @ np.linalg.inv(T_ft)
+        return T[:3, 3].copy(), matrix_to_quat(T[:3, :3])
+
+    def triangle_from_flange(self, flange_pos, flange_quat):
+        return pose_to_matrix(flange_pos, flange_quat) @ self.T_flange_tri
+
+    def solve_fingers(self, tips_base, T_base_tri, q_prev, wrist_q=None):
+        """Fingertip targets (5, 3) in the base frame, the palm at T_base_tri -> (hand q (17,), tip errors (5,) m).
+        Human-sized targets go through HandScaler.human_to_orca (identity by default)."""
+        T_base_palm = T_base_tri @ np.linalg.inv(self.T_palm_tri)
+        tips = transform_points(np.linalg.inv(T_base_palm), tips_base)
+        tips = self.scaler.human_to_orca(tips)[:5]
+        res = self.ik.solve(tips, q_start=q_prev, wrist_q=self.wrist_q if wrist_q is None else wrist_q)
+        return res.q, res.error
+
+    def solve(self, targets, q_prev):
+        """8 keypoint targets in the base frame -> (flange_pos, flange_quat, hand q (17,), tip errors (5,) m)."""
+        targets = np.asarray(targets, dtype=np.float64)
+        T = self.triangle_pose(targets)
+        pos, quat = self.flange_for(T)
+        q, err = self.solve_fingers(targets[:5], T, q_prev)
+        return pos, quat, q, err

@@ -85,7 +85,7 @@ The AINA recipe (arXiv 2511.16661): Grounding DINO box → SAM 2 mask on the **f
 
 MuJoCo scene of the station (uv env; `uv run python packages/sim/check_model.py`, `run_sim.py --policy demo|pick|replay
 [--viewer|--video]`), built from the same URDFs as the IK, with an impedance arm controller and position-servo hand.
-`teleop.py [--joints|--ik]` = viewer + slider window (separate process: Tk and the viewer in one process segfault X11). `imitate_common/arm_hand_ik.py` = whole-body Panda+ORCA IK with the 5 fingertips as targets (AINA's IK). It runs policy_node's loop with the shared `deploy/safety.py:ActionFilter` (moved out of policy_node; same behaviour,
+`teleop.py [--joints|--ik|--ik8|--palm]` = viewer + slider window (separate process: Tk and the viewer in one process segfault X11). `imitate_common/arm_hand_ik.py` = whole-body Panda+ORCA IK with the 5 fingertips as targets (AINA's IK); `KeypointIK` there = the same on the policy's 8 keypoints, weighted by a grasp blend (palm leads while moving, fingertips while grasping; `--ik8`). `hand_points.PalmTriangleHand` (`--palm`) = the split approach with the wrist/knuckle triangle centre as the arm's control frame and the ORCA wrist fixed at -65 deg; on the 54 demos that makes 74 % of the implied flange poses reachable vs 41 % at wrist 0. It runs policy_node's loop with the shared `deploy/safety.py:ActionFilter` (moved out of policy_node; same behaviour,
 checked against the old inline code). No ROS and no trained model yet. Details and findings in `packages/sim/README.md`.
 
 ## ROS networking (hard-won, keep)

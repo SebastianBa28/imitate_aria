@@ -17,12 +17,31 @@ hand. Each 10 Hz tick the targets (moved at most 1 cm / 3 deg per tick) go throu
 wrist included), and the solution is sent as joint targets (as AINA applies joint angles). The flange pose the real
 Cartesian controller would get is shown. Green balls = fingertip targets.
 
+--ik8: whole-body IK on the policy's 8 keypoints (imitate_common.arm_hand_ik.KeypointIK). The palm points (wrist +
+index/pinky knuckle) act as the arm's end effector: sliders set the palm position (= the wrist keypoint) and its
+roll, pitch, yaw about the base axes (relative to the start). Open/close moves the 5 fingertip targets; "fingertip
+extra reach" pushes them further along the fingers. The keypoint weights follow the grasp blend (thumb to nearest
+fingertip, AINA's 5 cm rule): moving = palm points lead, the arm holds while the fingers move; grasping = fingertips
+lead and arm + palm give way to reach them. The arm gets the solution's flange pose through ActionFilter and the
+Cartesian controller (as on the real robot), the hand its 17 joints. Green balls = fingertip targets, blue = palm
+targets.
+
+--palm: arm + ORCA forearm + palm as one rigid body, the fingers apart, no weights (imitate_common.hand_points.
+PalmTriangleHand). The control point is the palm triangle (centroid of the wrist and index/pinky knuckle keypoints,
+palm axes); the ORCA wrist starts at -65 deg so the palm hangs level when the forearm is angled. Sliders: triangle
+centre x, y, z; roll and yaw about the base axes and pitch about the palm's index-pinky axis (+ = fingertips down),
+relative to a level palm (facing the table, fingers forward +x). Pitch goes to the ORCA wrist first and to the arm
+only past the wrist's range (at -65 the wrist is at its limit: fingertips-up pitch is all arm). The flange pose that holds the triangle there goes through ActionFilter to the Cartesian controller; open/close
+sets the fingertip targets, each finger solved on its own (HandIK). Green = fingertip targets, blue = triangle.
+
 The slider window runs in its own process (Tk and the MuJoCo viewer in one process crash X11) and shares the
 slider values and the measured state through shared memory.
 
     python3 packages/sim/teleop.py            (from the repo root, .venv active)
     python3 packages/sim/teleop.py --joints
     python3 packages/sim/teleop.py --ik
+    python3 packages/sim/teleop.py --ik8
+    python3 packages/sim/teleop.py --palm
 """
 import argparse
 import multiprocessing as mp
@@ -37,8 +56,14 @@ from sim.trajectories import OPEN as OPEN_Q  # noqa: E402
 START = np.array([0.45, 0.0, 0.40])
 DOWN = np.array([1.0, 0.0, 0.0, 0.0])   # flange quat (x, y, z, w): pointing down
 JOINT_SPEED = np.deg2rad(30)            # rad/s, joint mode
-N_STATUS = 3 + 4 + 7 + 1 + 1            # flange pos, flange quat, arm joints, ORCA wrist (deg), IK tip error (mm)
+N_STATUS = 3 + 4 + 7 + 1 + 3            # flange pos, flange quat, arm joints, ORCA wrist (deg),
+                                        # IK tip error (mm), --ik8: palm error (mm), grasp blend
 N_ARM_IK = 7
+PALM_WRIST_DEG = -65.0                  # --palm: ORCA wrist held here (palm level with the forearm angled down)
+PALM_START = np.array([0.55, 0.0, 0.20])  # --palm: start position of the palm triangle centre
+R_LEVEL = np.array([[0.0, 0.0, 1.0],      # --palm: palm triangle axes (columns) for a level palm: x = index ->
+                    [-1.0, 0.0, 0.0],     # pinky = -y, y = out of the palm = down, z = towards the knuckles = +x
+                    [0.0, -1.0, 0.0]])
 CLOSE_S = 1.0                           # --ik: open <-> closed fingertip targets blend over this time
 
 
@@ -75,10 +100,16 @@ def ui_process(rows, values, flags, status, contacts, mode):
         st = np.array(status[:])
         text = f"flange measured  x {st[0]:+.3f}  y {st[1]:+.3f}  z {st[2]:+.3f} m\n"
         text += "flange quat (x y z w)  " + " ".join(f"{v:+.2f}" for v in st[3:7]) + "\n"
-        if mode in ("joints", "ik"):
+        if mode in ("joints", "ik", "ik8", "palm"):
             text += "joints measured  " + " ".join(f"{v:+.2f}" for v in st[7:14]) + " rad\n"
         if mode == "ik":
             text += f"IK: worst fingertip off its target {st[15]:6.1f} mm\n"
+        elif mode == "palm":
+            text += (f"pitch: ORCA wrist commanded {st[16]:+.0f} deg, arm takes {st[17]:+.0f} deg; "
+                     f"worst fingertip (HandIK) off {st[15]:5.1f} mm\n")
+        elif mode == "ik8":
+            text += (f"grasp blend {st[17]:.2f} (0 = moving: palm leads, 1 = grasping: fingertips lead)\n"
+                     f"IK: worst fingertip off {st[15]:6.1f} mm, worst palm point off {st[16]:6.1f} mm\n")
         elif mode == "cartesian":
             target = np.array([values[0], values[1], values[2]])
             text += f"distance to slider target {np.linalg.norm(st[:3] - target) * 1e3:6.1f} mm\n"
@@ -133,19 +164,78 @@ def ik_tick(ik, st, q, v, closed, offsets, dt):
     return res.q
 
 
+def ik8_tick(ik, st, q, v, closed, dt, measured_arm_q):
+    """--ik8, one 10 Hz tick: move the palm target towards the sliders (<= 1 cm, 3 deg per tick), blend the hand
+    joints open/closed and take their keypoints (every target reachable: a curling fingertip does not move on a
+    straight line, so blending keypoints would ask for impossible hands), weight them by the grasp blend, solve
+    from the measured arm joints (as /paco/joint_states gives on the robot) and the last hand solution."""
+    from imitate_common.arm_hand_ik import grasp_blend, keypoint_weights
+    from imitate_common.hand_points import orca_keypoints
+
+    d = v[:3] - st["palm"]
+    n = np.linalg.norm(d)
+    st["palm"] = st["palm"] + (d if n <= 0.01 else d * 0.01 / n)
+    st["rpy"] = st["rpy"] + np.clip(v[3:6] - st["rpy"], -3.0, 3.0)
+    st["close"] = float(np.clip(st["close"] + (dt / CLOSE_S) * (1 if closed else -1), 0.0, 1.0))
+    kp = orca_keypoints((1 - st["close"]) * OPEN_Q + st["close"] * FIST_Q, ik.orca)   # (8, 3), palm frame
+    kp[:5] += v[6] / 100.0 * np.array([0.0, 0.0, 1.0])                  # extra reach along the fingers (palm +z)
+    R = rpy_matrix_deg(st["rpy"]) @ st["R0"]
+    st["targets"] = st["palm"] + kp @ R.T
+    st["blend"] = grasp_blend(st["targets"])
+    q = q.copy()
+    q[:N_ARM_IK] = measured_arm_q
+    res = ik.solve_keypoints(st["targets"], keypoint_weights(st["blend"], palm_grasp=v[7]), q)
+    st["err_tips"], st["err_palm"] = float(res.error[:5].max() * 1e3), float(res.error[5:].max() * 1e3)
+    return res.q
+
+
+def palm_tick(ph, st, q_hand, v, closed, dt):
+    """--palm, one 10 Hz tick: move the triangle target towards the sliders (<= 1 cm, 3 deg per tick), flange from
+    the rigid body, fingertip targets from the open/closed hand posture, each finger solved on its own."""
+    from imitate_common.hand_points import orca_keypoints, transform_points
+
+    d = v[:3] - st["centre"]
+    n = np.linalg.norm(d)
+    st["centre"] = st["centre"] + (d if n <= 0.01 else d * 0.01 / n)
+    st["rpy"] = st["rpy"] + np.clip(v[3:6] - st["rpy"], -3.0, 3.0)
+    st["close"] = float(np.clip(st["close"] + (dt / CLOSE_S) * (1 if closed else -1), 0.0, 1.0))
+    roll, pitch, yaw = st["rpy"]
+    # pitch about the palm's own wrist axis (in the triangle frame): the wrist takes it first, the arm the rest
+    import mujoco
+    R_pitch = np.zeros(9)
+    qp = np.zeros(4)
+    mujoco.mju_axisAngle2Quat(qp, ph.pitch_axis, np.deg2rad(pitch))
+    mujoco.mju_quat2Mat(R_pitch, qp)
+    T_tri = np.eye(4)
+    T_tri[:3, :3] = rpy_matrix_deg([roll, 0.0, yaw]) @ R_LEVEL @ R_pitch.reshape(3, 3)
+    T_tri[:3, 3] = st["centre"]
+    wrist_q, arm_pitch = ph.split_pitch(np.deg2rad(pitch))
+    st["wrist_deg"], st["arm_pitch_deg"] = float(np.rad2deg(wrist_q)), float(np.rad2deg(arm_pitch))
+    T_palm = T_tri @ np.linalg.inv(ph.T_palm_tri)
+    kp = transform_points(T_palm, orca_keypoints((1 - st["close"]) * OPEN_Q + st["close"] * FIST_Q, ph.model))
+    st["targets"] = kp
+    q_hand, err = ph.solve_fingers(kp[:5], T_tri, q_hand, wrist_q=wrist_q)
+    st["err"] = float(np.nanmax(err) * 1e3)
+    return ph.flange_for(T_tri, wrist_q), q_hand
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--joints", action="store_true", help="one slider per Franka joint instead of x, y, z")
     ap.add_argument("--ik", action="store_true", help="fingertips as the end effector: whole arm+hand IK")
+    ap.add_argument("--ik8", action="store_true", help="8 keypoints (palm points + fingertips), weighted IK")
+    ap.add_argument("--palm", action="store_true", help="rigid arm+forearm+palm moved by the palm triangle, "
+                                                        "ORCA wrist at -65 deg, fingers apart")
     args = ap.parse_args()
-    mode = "ik" if args.ik else "joints" if args.joints else "cartesian"
+    mode = "palm" if args.palm else "ik8" if args.ik8 else "ik" if args.ik else "joints" if args.joints else "cartesian"
 
     import mujoco.viewer
 
     from deploy import config as cfg
     from deploy.safety import ActionFilter
     from imitate_common import hand
-    from imitate_common.arm_hand_ik import N_ARM, ArmHandIK
+    from imitate_common.arm_hand_ik import N_ARM, ArmHandIK, KeypointIK
+    from imitate_common.hand_points import PalmTriangleHand
     from imitate_common.arm_kinematics import Panda
     from sim.robot import SimStation
     from sim.runner import add_markers
@@ -162,7 +252,39 @@ def main():
     ws = conf["arm"]["workspace"]
     panda = Panda()
 
-    if args.ik:
+    if args.palm:
+        from sim.robot import arm_ik_comfortable
+
+        ph = PalmTriangleHand(conf["arm"]["T_flange_mount"], wrist_deg=PALM_WRIST_DEG)
+        T_tri0 = np.eye(4)
+        T_tri0[:3, :3], T_tri0[:3, 3] = R_LEVEL, PALM_START
+        q_arm0, _, margin = arm_ik_comfortable(*ph.flange_for(T_tri0))
+        q_hand = OPEN.copy()
+        q_hand[wrist] = ph.wrist_q
+        station.reset(hand_q=q_hand, q_arm=q_arm0)
+        obs = station.observation(objects=False)
+        filt.reset(obs.hand_q, (obs.arm_pos, obs.arm_quat))
+        print(f"--palm: start with the palm level at {PALM_START.tolist()}, arm joints {np.round(q_arm0, 2).tolist()} "
+              f"({margin:.2f} rad from the nearest joint limit)")
+        rows = [("palm x (m)", *ws["x"], PALM_START[0], 0.005), ("palm y (m)", *ws["y"], PALM_START[1], 0.005),
+                ("palm z (m)", -0.05, 0.6, PALM_START[2], 0.005),
+                ("roll (deg)", -90, 90, 0.0, 1.0), ("pitch (deg, + = fingertips down)", -60, 130, 0.0, 1.0),
+                ("yaw (deg)", -90, 90, 0.0, 1.0)]
+        palm_state = {"centre": PALM_START.copy(), "rpy": np.zeros(3), "close": 0.0, "targets": None, "err": 0.0}
+    elif args.ik8:
+        ik = KeypointIK(conf["arm"]["T_flange_mount"])
+        q_ik = np.concatenate([station.arm_q(), OPEN])
+        T_palm0 = ik.palm_pose(q_ik)
+        p0 = T_palm0[:3, 3]
+        rows = [("palm x (m)", *ws["x"], round(float(p0[0]), 3), 0.005),
+                ("palm y (m)", *ws["y"], round(float(p0[1]), 3), 0.005),
+                ("palm z (m)", -0.05, 0.7, round(float(p0[2]), 3), 0.005),
+                ("roll (deg)", -90, 90, 0.0, 1.0), ("pitch (deg)", -90, 90, 0.0, 1.0), ("yaw (deg)", -90, 90, 0.0, 1.0),
+                ("fingertip extra reach (cm)", -3, 3, 0.0, 0.1),
+                ("palm weight when grasping", 0.0, 1.0, 0.3, 0.05)]
+        ik8_state = {"palm": p0.copy(), "rpy": np.zeros(3), "close": 0.0, "R0": T_palm0[:3, :3].copy(),
+                     "targets": ik.keypoints(q_ik), "blend": 0.0, "err_tips": 0.0, "err_palm": 0.0}
+    elif args.ik:
         ik = ArmHandIK(conf["arm"]["T_flange_mount"], posture_weight=_ik_weights())
         q_ik = np.concatenate([station.arm_q(), OPEN])
         tips_open = ik.fingertips(q_ik)
@@ -182,7 +304,7 @@ def main():
     else:
         rows = [("x (m)", *ws["x"], START[0], 0.005), ("y (m)", *ws["y"], START[1], 0.005),
                 ("z (m)", *ws["z"], START[2], 0.005)]
-    if not args.ik:   # in --ik the IK sets the ORCA wrist
+    if not (args.ik or args.ik8 or args.palm):   # in these modes the IK / the mode sets the ORCA wrist
         rows.append(("ORCA wrist (deg)", *hand.ROM_DEG["wrist"], 0.0, 1.0))
     rows = [(n, float(lo), float(hi), float(init), res) for n, lo, hi, init, res in rows]
 
@@ -195,6 +317,8 @@ def main():
     ui.start()
 
     q_sent = station.arm_q()
+    obs_arm_q = station.arm_q   # the measured arm joints (on the robot: /paco/joint_states)
+    q_palm_hand = station.hand_q()
     sent = None
     next_tick = station.t
     with mujoco.viewer.launch_passive(station.m, station.d) as viewer:
@@ -202,14 +326,27 @@ def main():
         while viewer.is_running() and not flags[1] and ui.is_alive():
             v = np.array(values[:])
             q_hand = (FIST if flags[0] else OPEN).copy()
-            if not args.ik:
+            if not (args.ik or args.ik8 or args.palm):
                 q_hand[wrist] = np.deg2rad(v[-1])
             # catch the simulation up with the wall clock, a 10 Hz command tick on the way (as policy_node)
             sim_goal = sim0 + (time.perf_counter() - wall0)
             while station.t < sim_goal:
                 if station.t >= next_tick - 1e-9:
                     obs = station.observation(objects=False)
-                    if args.ik:
+                    if args.palm:
+                        (f_pos, f_quat), q_palm_hand = palm_tick(ph, palm_state, q_palm_hand, v, bool(flags[0]), dt)
+                        last_hand, last_arm, _, _ = filt.apply(q_palm_hand, (f_pos, f_quat), True,
+                                                               (obs.arm_pos, obs.arm_quat))
+                        station.command_hand(last_hand)
+                        station.command_arm(*last_arm)
+                    elif args.ik8:
+                        q_ik = ik8_tick(ik, ik8_state, q_ik, v, bool(flags[0]), dt, obs_arm_q())
+                        f_pos, f_quat = ik.flange_pose(q_ik)
+                        last_hand, last_arm, _, _ = filt.apply(q_ik[N_ARM:], (f_pos, f_quat), True,
+                                                               (obs.arm_pos, obs.arm_quat))
+                        station.command_hand(last_hand)
+                        station.command_arm(*last_arm)
+                    elif args.ik:
                         q_ik = ik_tick(ik, ik_state, q_ik, v, bool(flags[0]), offsets, dt)
                         station.command_arm_joints(q_ik[:N_ARM])
                         station.command_hand(q_ik[N_ARM:])
@@ -225,7 +362,16 @@ def main():
                     next_tick += dt
                 station.step(min(dt, next_tick - station.t, 0.01))
             markers = []
-            if args.ik:
+            if args.palm and palm_state["targets"] is not None:
+                tg = palm_state["targets"]
+                markers += [(p, 0.007, (0.1, 0.9, 0.2, 0.9)) for p in tg[:5]]
+                markers += [(p, 0.008, (0.2, 0.4, 1.0, 0.9)) for p in tg[5:]]
+                markers.append((palm_state["centre"], 0.010, (1.0, 0.5, 0.1, 0.9)))
+            elif args.ik8:
+                tg = ik8_state["targets"]
+                markers += [(p, 0.007, (0.1, 0.9, 0.2, 0.9)) for p in tg[:5]]
+                markers += [(p, 0.008, (0.2, 0.4, 1.0, 0.9)) for p in tg[5:]]
+            elif args.ik:
                 markers += [(p, 0.007, (0.1, 0.9, 0.2, 0.9)) for p in ik_state["targets"]]
             elif not args.joints:
                 markers.append((v[:3], 0.012, (1.0, 0.5, 0.1, 0.8)))
@@ -237,8 +383,14 @@ def main():
             viewer.sync()
 
             pos, quat = station.flange_pose()
-            status[:] = [*pos, *quat, *station.arm_q(), float(np.rad2deg(station.hand_q()[wrist])),
-                          ik_state["err"] if args.ik else 0.0]
+            if args.palm:
+                extra = [palm_state["err"], palm_state.get("wrist_deg", PALM_WRIST_DEG),
+                         palm_state.get("arm_pitch_deg", 0.0)]
+            elif args.ik8:
+                extra = [ik8_state["err_tips"], ik8_state["err_palm"], ik8_state["blend"]]
+            else:
+                extra = [ik_state["err"] if args.ik else 0.0, 0.0, 0.0]
+            status[:] = [*pos, *quat, *station.arm_q(), float(np.rad2deg(station.hand_q()[wrist])), *extra]
             touched = ", ".join(sorted({b for b, _ in station.contacts}))
             contacts.value = touched.encode()[:511]
             time.sleep(0.01)
