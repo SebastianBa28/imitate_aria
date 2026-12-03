@@ -31,7 +31,8 @@ PalmTriangleHand). The control point is the palm triangle (centroid of the wrist
 palm axes); the ORCA wrist starts at -65 deg so the palm hangs level when the forearm is angled. Sliders: triangle
 centre x, y, z; roll and yaw about the base axes and pitch about the palm's index-pinky axis (+ = fingertips down),
 relative to a level palm (facing the table, fingers forward +x). Pitch goes to the ORCA wrist first and to the arm
-only past the wrist's range (at -65 the wrist is at its limit: fingertips-up pitch is all arm). The flange pose that holds the triangle there goes through ActionFilter to the Cartesian controller; open/close
+only past the wrist's range (at -65 the wrist is at its limit: fingertips-up pitch is all arm). The flange pose that
+holds the triangle there goes through ActionFilter to the Cartesian controller; open/close
 sets the fingertip targets, each finger solved on its own (HandIK). Green = fingertip targets, blue = triangle.
 
 The slider window runs in its own process (Tk and the MuJoCo viewer in one process crash X11) and shares the
@@ -318,6 +319,10 @@ def main():
 
     q_sent = station.arm_q()
     obs_arm_q = station.arm_q   # the measured arm joints (on the robot: /paco/joint_states)
+
+    def guard_q(obs):
+        """The measured joints the safety filter's collision guard needs (policy_node: /paco/joint_states)."""
+        return {"arm_q": station.arm_q(), "hand_q": obs.hand_q}
     q_palm_hand = station.hand_q()
     sent = None
     next_tick = station.t
@@ -336,14 +341,14 @@ def main():
                     if args.palm:
                         (f_pos, f_quat), q_palm_hand = palm_tick(ph, palm_state, q_palm_hand, v, bool(flags[0]), dt)
                         last_hand, last_arm, _, _ = filt.apply(q_palm_hand, (f_pos, f_quat), True,
-                                                               (obs.arm_pos, obs.arm_quat))
+                                                               (obs.arm_pos, obs.arm_quat), **guard_q(obs))
                         station.command_hand(last_hand)
                         station.command_arm(*last_arm)
                     elif args.ik8:
                         q_ik = ik8_tick(ik, ik8_state, q_ik, v, bool(flags[0]), dt, obs_arm_q())
                         f_pos, f_quat = ik.flange_pose(q_ik)
                         last_hand, last_arm, _, _ = filt.apply(q_ik[N_ARM:], (f_pos, f_quat), True,
-                                                               (obs.arm_pos, obs.arm_quat))
+                                                               (obs.arm_pos, obs.arm_quat), **guard_q(obs))
                         station.command_hand(last_hand)
                         station.command_arm(*last_arm)
                     elif args.ik:
@@ -355,7 +360,8 @@ def main():
                         station.command_hand(q_hand)
                         station.command_arm_joints(q_sent)
                     else:
-                        last_hand, last_arm, _, _ = filt.apply(q_hand, (v[:3], DOWN), True, (obs.arm_pos, obs.arm_quat))
+                        last_hand, last_arm, _, _ = filt.apply(q_hand, (v[:3], DOWN), True, (obs.arm_pos, obs.arm_quat),
+                                                               **guard_q(obs))
                         station.command_hand(last_hand)
                         station.command_arm(*last_arm)
                         sent = last_arm[0]

@@ -71,7 +71,8 @@ def run(station, policy, conf, seconds, live=True, settle_s=0.5, recorder=None, 
         action = policy.act(obs)
         latency = (time.perf_counter() - t0) * 1e3
         arm_t = None if action.arm_pos is None else (action.arm_pos, action.arm_quat)
-        last_hand, last_arm, hand_clip, arm_clip = filt.apply(action.hand_q, arm_t, live, (obs.arm_pos, obs.arm_quat))
+        last_hand, last_arm, hand_clip, arm_clip = filt.apply(action.hand_q, arm_t, live, (obs.arm_pos, obs.arm_quat),
+                                                              arm_q=station.arm_q(), hand_q=obs.hand_q)
         if live:
             station.command_hand(last_hand)
             if last_arm is not None:

@@ -12,8 +12,13 @@ Live only: an arm command is never more than arm.max_lead_m ahead of the measure
 lagging arm cannot wind up commands, as in rwr_system's arm init), and start/home refuse when no
 arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other than ARM_FRAME.
 
+Collision check (safety.collision in station.yaml, deploy/safety.py; mode warn by default): the node also needs the
+measured arm joints (ARM_JOINT_STATE, /paco/joint_states; missing or stale joints stop the run like a stale pose) and
+logs a warning when a command would make the robot hit itself or is out of reach (at most once a second per message).
+
 Publishes POLICY_STATE (latched JSON) and POLICY_METRICS (JSON per tick):
-latency_ms, loop_hz, obs_age_ms.{hand,arm,<camera>,objects}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
+latency_ms, loop_hz, obs_age_ms.{hand,arm,arm_joints,<camera>,objects}, hand_clip_deg, arm_clip_mm, guard (what the
+collision guard clipped, "" = nothing), policy.<info keys>.
 
     python -m deploy.nodes.policy_node
 """
@@ -32,8 +37,8 @@ from std_msgs.msg import String
 from deploy import config as cfg
 from deploy.policies.base import CameraFrame, ObjectPoints, Observation
 from deploy.safety import ActionFilter
-from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, points_from_msg,
-                             pose_from_msg, pose_msg, stamp_to_sec)
+from deploy.ros_util import (LATCHED_QOS, LATEST_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, points_from_msg,
+                             points_msg, pose_from_msg, pose_msg, stamp_to_sec)
 from imitate_common import contract, hand
 
 
@@ -57,14 +62,22 @@ class PolicyNode(Node):
         self.status, self.mode, self.message, self.steps = "idle", "preview", "", 0
         self.hand_q = self.arm = None
         self.t_hand = self.t_arm = None
+        self.arm_q, self.t_arm_q = None, None
+        self._warned = {}
+        self.needs_arm_q = self.filter.guard is not None and self.uses_arm
         self.cams = {cam: CameraFrame() for cam in contract.CAMERAS} if self.policy.needs_images else {}
         self.needs_objects = bool(getattr(self.policy, "needs_object_points", False))
         self.objects, self.t_objects = None, None
         self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
         self.last_tick = None
 
-        self.create_subscription(JointState, contract.HAND_STATE, self.on_hand, 10)
-        self.create_subscription(PoseStamped, contract.ARM_POSE, self.on_arm, 10)
+        # state topics: only the newest message matters. A deeper queue makes a node that falls behind (rclpy
+        # dispatches slowly; the hand alone is 100 Hz) work through a backlog of old states (seen in the sim: every
+        # observation 100 ms old, the stale check faulted)
+        self.create_subscription(JointState, contract.HAND_STATE, self.on_hand, LATEST_QOS)
+        self.create_subscription(PoseStamped, contract.ARM_POSE, self.on_arm, LATEST_QOS)
+        if self.needs_arm_q:
+            self.create_subscription(JointState, contract.ARM_JOINT_STATE, self.on_arm_joints, LATEST_QOS)
         if self.policy.needs_images:
             for cam, frame in self.cams.items():
                 self.create_subscription(Image, contract.camera_color(cam), self.on_color(frame), SENSOR_QOS)
@@ -75,6 +88,7 @@ class PolicyNode(Node):
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
         self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
         self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
+        self.keypoints_pub = self.create_publisher(PointCloud2, contract.POLICY_KEYPOINTS, 5)
         self.hand_cmd_pub = self.create_publisher(JointState, contract.HAND_COMMAND, 10)
         self.arm_cmd_pub = self.create_publisher(PoseStamped, contract.ARM_POSE_CMD, 10)
         self.metrics_pub = self.create_publisher(String, contract.POLICY_METRICS, 10)
@@ -94,6 +108,12 @@ class PolicyNode(Node):
     def on_arm(self, msg):
         self.arm, self.t_arm = pose_from_msg(msg), self.now()
         self.arm_frame = msg.header.frame_id
+
+    def on_arm_joints(self, msg):
+        index = {n: i for i, n in enumerate(msg.name)}   # match by name: other joint_states topics use other orders
+        if all(n in index for n in contract.ARM_JOINT_NAMES):
+            self.arm_q = np.array([msg.position[index[n]] for n in contract.ARM_JOINT_NAMES])
+            self.t_arm_q = self.now()
 
     def on_color(self, frame):
         def cb(msg):
@@ -130,6 +150,10 @@ class PolicyNode(Node):
                 return "arm pose missing or stale"
             if self.arm_frame != contract.ARM_FRAME:
                 return f"arm pose is in frame {self.arm_frame!r}, commands use {contract.ARM_FRAME!r}"
+        if self.needs_arm_q:
+            a = self.age(self.t_arm_q)
+            if a is None or a > self.arm_stale:
+                return f"arm joints ({contract.ARM_JOINT_STATE}) missing or stale: the collision guard needs them"
         if self.needs_objects:
             a = self.age(self.t_objects)
             if a is None or a > self.obj_stale:
@@ -192,6 +216,15 @@ class PolicyNode(Node):
             return True, ""
         return False, "unknown command"
 
+    def log_warnings(self, warnings):
+        """Each distinct warning at most once a second (the kind before the colon counts as the message)."""
+        now = time.monotonic()
+        for w in warnings:
+            key = w.split(":")[0].split("(")[0].strip()
+            if now - self._warned.get(key, -1e9) >= 1.0:
+                self._warned[key] = now
+                self.get_logger().warning(w)
+
     def fault(self, why):
         self.status, self.message = "fault", why
         self.get_logger().error(why)
@@ -217,13 +250,19 @@ class PolicyNode(Node):
                 return self.fault(f"policy error: {e!r}")
             latency_ms = (time.perf_counter() - t0) * 1e3
             hand_t, arm_t = action.hand_q, (None if action.arm_pos is None else (action.arm_pos, action.arm_quat))
+            if action.keypoints is not None:
+                kp = np.asarray(action.keypoints, dtype=np.float64)
+                self.keypoints_pub.publish(points_msg(self.get_clock().now().to_msg(), contract.ARM_FRAME, kp,
+                                                      np.arange(len(kp))))
             info = {f"policy.{k}": float(v) for k, v in action.info.items()}
             self.steps += 1
         else:  # homing
             hand_t = hand.NEUTRAL_RAD
             arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
 
-        last_hand, last_arm, hand_clip, arm_clip = self.filter.apply(hand_t, arm_t, self.mode == "live", self.arm)
+        last_hand, last_arm, hand_clip, arm_clip = self.filter.apply(
+            hand_t, arm_t, self.mode == "live", self.arm, arm_q=self.arm_q, hand_q=self.hand_q)
+        self.log_warnings(self.filter.warnings)
 
         stamp = self.get_clock().now().to_msg()
         hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, last_hand)
@@ -244,11 +283,13 @@ class PolicyNode(Node):
                 self.publish_state()
 
         ages = {"hand": self.age(self.t_hand), "arm": self.age(self.t_arm),
+                **({"arm_joints": self.age(self.t_arm_q)} if self.needs_arm_q else {}),
                 **{cam: self.age(f.t) for cam, f in self.cams.items()},
                 **({"objects": self.age(self.t_objects)} if self.needs_objects else {})}
         metrics = {"t": self.now(), "status": self.status, "latency_ms": latency_ms, "loop_hz": loop_hz,
                    "obs_age_ms": {k: None if v is None else v * 1e3 for k, v in ages.items()},
-                   "hand_clip_deg": hand_clip, "arm_clip_mm": arm_clip, **info}
+                   "hand_clip_deg": hand_clip, "arm_clip_mm": arm_clip, "guard": self.filter.guard_reason,
+                   "warnings": self.filter.warnings, **info}
         self.metrics_pub.publish(String(data=json.dumps(metrics)))
 
     def publish_state(self):

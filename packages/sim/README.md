@@ -1,8 +1,55 @@
 # Simulation (MuJoCo): Panda + ORCA v2
 
-The robot station in MuJoCo, to test FK, IK and the control path without the robot. It runs in the uv env
-(`uv sync` installs `mujoco`) and imports the deploy side's own code (`imitate_common`, `deploy.safety`,
-`deploy.policies`), so what is tested is what runs on the robot.
+The robot station in MuJoCo, to test FK, IK and the control path without the robot. It imports the deploy side's own
+code (`imitate_common`, `deploy.safety`, `deploy.policies`), so what is tested is what runs on the robot.
+
+## How to use it
+
+There are two ways to run the sim. **A** is the one to use: the real station (policy_node, safety filter, dashboard)
+runs unchanged against the sim over ROS, exactly as it will against the robot. **B** is quicker, without ROS, for
+playing with the kinematics.
+
+### A. The real station against the sim (ROS) — recommended
+
+Once (installs ROS 2 Jazzy + MuJoCo into `packages/deploy/.pixi/`):
+```bash
+cd packages/deploy
+pixi install -e sim
+```
+
+Every time (from `packages/deploy`):
+```bash
+pixi run -e sim sim
+```
+Three things open: the **MuJoCo window** (robot, table, Rubik's cube, tray; palm starts level), the **"Policy sliders"
+window**, and the dashboard at http://127.0.0.1:8001. It runs on ROS domain 42, never 7 (the real Franka's).
+
+In the "Policy sliders" window:
+1. **Live** (the robot moves) — or stay in **Preview** to only see what would be sent.
+2. **Start**: the sliders unlock at the robot's current pose.
+3. Move the sliders: palm x, y, z; roll, yaw; pitch (+ = fingertips down: the ORCA wrist takes it first, the arm the
+   rest); the **Hand** button opens / closes. **Stop** stops; **Recover arm** releases the sim arm after a reflex
+   (only with `sim.reflexes: true`).
+
+The sliders stand in for the trained policy: they produce the 8 keypoints a model would output (green / blue balls
+in the viewer) and go through the same controller (`PalmTriangleHand`), policy_node and ROS topics as on the robot.
+The terminal shows `contact: <part> / <object>`, `self-collision: ...`, `pose out of reach (...)`; nothing blocks
+contact, so the hand can grasp. Stop with Ctrl-C (takes ~10 s). Settings for the sim: `packages/deploy/config/sim.yaml`
+(merged over `station.yaml`).
+
+### B. Standalone, no ROS (uv env)
+
+From the repo root with the `.venv` active (`uv sync` installs `mujoco`), viewer + slider window:
+
+| Command | Sliders control |
+|---|---|
+| `python3 packages/sim/teleop.py --palm` | palm triangle (x, y, z, roll, pitch, yaw) + open/close: the same controller as in A |
+| `python3 packages/sim/teleop.py` | flange x, y, z (pointing down) + ORCA wrist + open/close |
+| `python3 packages/sim/teleop.py --joints` | the 7 Franka joints + ORCA wrist + open/close |
+| `python3 packages/sim/teleop.py --ik` | the 5 fingertips as end effector (whole-body IK) |
+| `python3 packages/sim/teleop.py --ik8` | the 8 keypoints with grasp-dependent weights (whole-body IK) |
+
+Other tools:
 
 ```bash
 uv run python packages/sim/teleop.py                              # viewer + sliders: flange x/y/z, ORCA wrist, open/close
@@ -25,6 +72,65 @@ The ORCA wrist is held at -65 deg (palm level) and takes hand pitch first, the a
 It also makes far more of the recorded demos reachable (74 % vs 41 % at wrist 0, see below). Try it with
 `python3 packages/sim/teleop.py --palm`. Not yet wired into `PointTrackPolicy` (that still uses `RobotHand.solve`).
 
+## The real station against the sim (ROS, `deploy/nodes/sim_node.py`)
+
+`sim_node` stands in for the robot's hardware on the robot's own topics, rates and message types, so the station's
+policy_node, safety filter and dashboard run unchanged; going to the real robot is changing the ROS domain.
+
+```bash
+cd packages/deploy
+pixi install -e sim          # once: ROS 2 Jazzy + MuJoCo
+pixi run -e sim sim          # sim_node (MuJoCo window) + policy_node (slider policy, its own window) + dashboard :8001
+```
+
+**Driving it**: the policy in the sim is `deploy.policies.sliders:SliderPolicy`, sliders standing in for the trained
+policy. In its window press **Live** (or stay in Preview: the robot does not move), then **Start**: the sliders unlock
+at the robot's current palm pose. They set where the hand should be (palm-triangle centre x, y, z; roll, yaw; pitch,
++ = fingertips down; open/close); the policy turns that into the **8 keypoints** a trained model would output and
+hands them to the same controller the trained policy will use (`PalmTriangleHand.solve`: wrist + knuckles move arm +
+forearm + palm rigidly, the palm's pitch goes to the ORCA wrist first and the arm the rest, each finger on its own),
+then policy_node's safety filter (workspace, step limits, max lead) and collision check (messages). The viewer draws the 8 keypoint targets (green fingertips, blue
+wrist/knuckles); the window shows the policy status, the wrist angle, the collision/reach warnings and sim contacts.
+**Recover arm** after a reflex. The sim starts with the palm level at `sim.palm_start` (config/sim.yaml).
+
+| Real | Sim (`sim_node`) |
+|---|---|
+| Franka controller on the NUC: in `/right/arm/end_effector_pose_cmd`, out `/right/arm/end_effector_pose` (30 Hz, frame `world`), `/paco/joint_states` (30 Hz) | same topics and rates; Cartesian impedance; Franka-style reflexes |
+| `hand_node`: in `/right/hand/command`, out `/right/hand/joint_states` (100 Hz), services estop / set_torque | same (torque off = limp servos, torque on = hold the current pose) |
+| `tracker_node`: `/tracker/object_points` | ground-truth points of the sim's cube and tray (10 Hz) |
+| Franka Desk recovery after a reflex | `ros2 service call /sim/recover std_srvs/srv/Trigger`; `/sim/reset` back to the start; `/sim/state` = reflex + contacts |
+
+The `sim` task runs on ROS domain 42 (the launch file refuses `sim:=true` on 7, the real Franka's) and overlays
+`config/sim.yaml` on `station.yaml` (`IMITATE_DEPLOY_OVERRIDES`): DemoPolicy (no torch in this env), no tracker,
+dashboard port 8001. Everything else (limits, workspace, safety, mount, calibration) is the real station's.
+Checked end to end: rates 30 / 30 / 100 / 10 Hz, policy_node Live at a steady 10 Hz with observations 25-50 ms old.
+
+Found on the way (real-robot relevant): rclpy's `MultiThreadedExecutor` starved the sim's loop (publish gaps up to
+320 ms, policy_node faulted on stale states), single-threaded is fine; and policy_node now subscribes to the state
+topics with depth 1 (`ros_util.LATEST_QOS`) so it never works through a backlog of old states.
+
+## Self-collision, reflexes and the collision guard
+
+- **Messages, not blocking (default)**: grasping needs the hand to touch the cube, the tray and the table, so nothing
+  is clipped for contact. Instead:
+  - `policy_node` (`safety.collision.mode: warn`, `deploy/safety.py`) checks every command against the capsule model
+    from the measured arm joints and logs `self-collision: <link> / <link>` or `pose out of reach (...)` (a joint at
+    its limit, or the arm cannot get there from its posture), at most once a second per message; also in
+    `/policy/metrics` `warnings` and the slider window.
+  - `sim_node` logs what actually happens: `contact: <robot part> / <object or table>`, `self-collision: ...`,
+    `arm joint(s) [...] at the limit`, `arm cannot reach its command`.
+  - Checked over ROS: hand down onto the cube and closed (contacts logged, nothing clipped, fingertips within 8 mm),
+    pushed into the tray (contact logged), a real self-collision on the way (predicted by policy_node, seen by the sim).
+- **Optional**: `safety.collision.mode: guard` also shortens steps that would bring robot parts within 2 cm of each
+  other or the robot within 1 cm of the table (braking against the previous command, per pair); `sim.reflexes: true`
+  makes the sim stop the arm like libfranka (self-collision, > 60 N, joint limits) until `/sim/recover`.
+- **One collision model**: `imitate_common/collision.py` models each link with capsules (`fit_capsules.py`: 2-3 per
+  Panda link and per big hand part, 1 per finger segment, every mesh vertex inside with 2 mm to spare). The sim
+  collides with exactly these capsules (the meshes are only drawn; MuJoCo would collide meshes as convex hulls, which
+  fill every concave region). One capsule per link was ~10 cm too fat (shoulder vs forearm: -1 cm vs 9 cm real).
+- The sim's palm-level start posture is chosen for collision clearance among postures >= 0.2 rad from the joint
+  limits (`sim.robot.arm_ik_clear`): the posture furthest from the limits alone hung the elbow low over the table.
+
 ## Teleoperation (`teleop.py`)
 
 Opens the MuJoCo viewer and a slider window (a separate process: Tk and the viewer in one process crash X11).
@@ -38,6 +144,8 @@ From the repo root with the `.venv` active (or `uv run python ...`). Closing eit
 
 | 8-keypoint IK | `python3 packages/sim/teleop.py --ik8` | palm x, y, z + roll, pitch, yaw; open/close; fingertip extra reach (cm); palm weight when grasping | Whole-body IK on the policy's 8 keypoints (`KeypointIK`): wrist + index/pinky knuckle pin the palm (the arm's end effector), fingertips pull the fingers. Weights follow the grasp blend (thumb to nearest fingertip, AINA's 5 cm rule): moving = palm leads, the arm holds while the hand opens/closes (< 1 mm); grasping = fingertips lead and arm + palm give way (with "extra reach" 2 cm: the arm moves ~12 mm at palm weight 0.3, ~4 mm at 1.0). Flange pose through `ActionFilter` to the Cartesian controller, as on the robot. |
 | Palm triangle | `python3 packages/sim/teleop.py --palm` | palm-triangle centre x, y, z + roll, pitch, yaw (relative to a level palm); open/close | Arm + ORCA forearm + palm as one rigid body (`PalmTriangleHand`), no weights: the control point is the centroid of wrist + index/pinky knuckle, the ORCA wrist is held at -65 deg (palm level with the forearm angled down), the flange pose follows rigidly through `ActionFilter` to the Cartesian controller. Each finger solved on its own from its fingertip target (`HandIK`). Starts with the palm level at (0.55, 0, 0.20). Pitch (about the palm's index-pinky axis, + = fingertips down) goes to the ORCA wrist first and to the arm past the wrist's range: from level, fingertips down 0..+100 deg is all wrist (the flange does not turn), fingertips up is all arm (-65 is the wrist's limit). |
+
+The Cartesian, `--ik8` and `--palm` modes go through the same safety filter as policy_node, collision guard included.
 
 Markers: orange = slider target, yellow = command sent this tick (Cartesian); green = fingertip targets (IK modes);
 blue = palm targets (`--ik8`).

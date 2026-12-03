@@ -1,4 +1,7 @@
-"""Loads config/station.yaml (or $IMITATE_DEPLOY_CONFIG). Relative paths resolve against packages/deploy/."""
+"""Loads config/station.yaml (or $IMITATE_DEPLOY_CONFIG). Relative paths resolve against packages/deploy/.
+
+$IMITATE_DEPLOY_OVERRIDES: a yaml merged on top (nested keys replace only themselves), e.g. config/sim.yaml for the
+simulation, so the station's settings are kept in one file."""
 import os
 from pathlib import Path
 
@@ -11,7 +14,22 @@ DEFAULT_CONFIG = DEPLOY_ROOT / "config" / "station.yaml"
 def load(path=None):
     path = Path(path or os.environ.get("IMITATE_DEPLOY_CONFIG") or DEFAULT_CONFIG)
     with open(path) as f:
-        return yaml.safe_load(f)
+        conf = yaml.safe_load(f)
+    overrides = os.environ.get("IMITATE_DEPLOY_OVERRIDES")
+    if overrides:
+        with open(resolve(overrides)) as f:
+            merge(conf, yaml.safe_load(f) or {})
+    return conf
+
+
+def merge(base, over):
+    """Merge dict `over` into `base` in place: nested dicts merge, anything else replaces."""
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            merge(base[k], v)
+        else:
+            base[k] = v
+    return base
 
 
 def resolve(p):

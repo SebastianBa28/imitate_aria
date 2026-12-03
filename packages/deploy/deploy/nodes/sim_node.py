@@ -1,0 +1,318 @@
+"""The MuJoCo simulation (packages/sim) standing in for the robot's hardware, on the real robot's topics.
+
+Replaces, with the same topics, rates and message types:
+- the Franka controller on the NUC: subscribes ARM_POSE_CMD (PoseStamped, frame "world"), publishes ARM_POSE
+  (~30 Hz, frame "world") and ARM_JOINT_STATE (/paco/joint_states, right_joint1..7, 30 Hz). Cartesian impedance in
+  the sim. Contacts (with itself, the table, the objects) and commands the arm cannot reach are logged in the terminal.
+  Franka-style reflexes (self-collision, contact force, joint position/velocity limits: the arm stops until
+  /sim/recover) only with station.yaml sim.reflexes: true.
+- hand_node: subscribes HAND_COMMAND, publishes HAND_STATE (hand.state_hz), services HAND_ESTOP / HAND_TORQUE
+  (torque off = the servos go limp and commands are dropped; torque on = hold the current pose, as rwr_system does).
+- tracker_node (sim:objects): OBJECT_POINTS with the ground-truth points of the sim's objects.
+
+Extra: /sim/state (latched JSON: reflex, contacts), services /sim/recover and /sim/reset (std_srvs/Trigger). The
+viewer draws the policy's keypoint targets (POLICY_KEYPOINTS: green fingertips, blue wrist/knuckles).
+Start pose: station.yaml `sim.start` = "palm_level" (the palm controller's level palm at `sim.palm_start`, ORCA wrist at
+-65 deg) or the start_flange / start_quat parameters (flange pointing down).
+Run on a ROS domain other than 7 (the pixi `sim` task uses 42): these are the real robot's topic names.
+
+    python -m deploy.nodes.sim_node --ros-args -p viewer:=true
+"""
+import json
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from rclpy.executors import SingleThreadedExecutor
+from rclpy.node import Node
+from sensor_msgs.msg import JointState, PointCloud2
+from std_msgs.msg import String
+from std_srvs.srv import SetBool, Trigger
+
+from deploy import config as cfg
+from deploy.ros_util import LATCHED_QOS, joint_state_msg, points_from_msg, points_msg, pose_from_msg, pose_msg
+from imitate_common import contract, hand
+
+SIM_ROOT = Path(__file__).resolve().parents[3] / "sim"
+if str(SIM_ROOT) not in sys.path:
+    sys.path.insert(0, str(SIM_ROOT))
+from sim.robot import SimStation  # noqa: E402
+
+
+class SimNode(Node):
+    def __init__(self):
+        super().__init__("sim_node")
+        self.conf = cfg.load()
+        self.declare_parameter("viewer", False)
+        self.declare_parameter("objects", True)
+        self.declare_parameter("start_flange", [0.45, 0.0, 0.40])
+        self.declare_parameter("start_quat", [1.0, 0.0, 0.0, 0.0])
+        self.viewer_on = bool(self.get_parameter("viewer").value)
+        objects = bool(self.get_parameter("objects").value)
+        self.start = (np.array(self.get_parameter("start_flange").value, dtype=np.float64),
+                      np.array(self.get_parameter("start_quat").value, dtype=np.float64))
+        self.lock = threading.Lock()
+        self.station = SimStation(self.conf, sim_conf=None if objects else {"objects": []},
+                                  start_flange=self.start[0], start_quat=self.start[1])
+        self.objects = objects and len(self.station.obj_bodies) > 0
+        self.station.reflexes = bool((self.conf.get("sim") or {}).get("reflexes", False))
+        self.obj_names = list((self.conf.get("vision") or {}).get("prompts") or [])
+        self.touching = set()
+        self.off_since = None
+        self.start_q = self._start_posture()
+        if self.start_q is not None:
+            self.station.reset(hand_q=self.start_q[1], q_arm=self.start_q[0])
+        self.keypoints = None
+        m = self.station.m
+        self.hand_gains = (m.actuator_gainprm[self.station.hand_acts].copy(),
+                           m.actuator_biasprm[self.station.hand_acts].copy())
+        self.hand_on = True
+        self.last_state = None
+        self.reanchor = False      # reset moved the sim clock: re-sync it with the wall clock
+
+        self.hand_pub = self.create_publisher(JointState, contract.HAND_STATE, 10)
+        self.arm_pub = self.create_publisher(PoseStamped, contract.ARM_POSE, 10)
+        self.arm_q_pub = self.create_publisher(JointState, contract.ARM_JOINT_STATE, 10)
+        self.obj_pub = self.create_publisher(PointCloud2, contract.OBJECT_POINTS, 5) if self.objects else None
+        self.state_pub = self.create_publisher(String, "/sim/state", LATCHED_QOS)
+        self.create_subscription(JointState, contract.HAND_COMMAND, self.on_hand_cmd, 10)
+        self.create_subscription(PoseStamped, contract.ARM_POSE_CMD, self.on_arm_cmd, 10)
+        self.create_subscription(PointCloud2, contract.POLICY_KEYPOINTS,
+                                 lambda m: setattr(self, "keypoints", points_from_msg(m)[0]), 5)
+        self.create_service(SetBool, contract.HAND_ESTOP, self.on_estop)
+        self.create_service(SetBool, contract.HAND_TORQUE, self.on_torque)
+        self.create_service(Trigger, "/sim/recover", self.on_recover)
+        self.create_service(Trigger, "/sim/reset", self.on_reset)
+        # (period s, publisher): driven from the physics loop on the wall clock, not ROS timers, which the busy
+        # physics thread delays (policy_node faults on observations older than 0.2 s, as it should)
+        self.schedule = [(1.0 / self.conf["hand"]["state_hz"], self.publish_hand),
+                         (1.0 / 30.0, self.publish_arm),                    # the NUC's measured rate
+                         (0.5, self.publish_state),
+                         (0.1, self.report)]
+        if self.objects:
+            self.schedule.append((0.1, self.publish_objects))
+        self.get_logger().info(f"sim: arm at {self.start[0].tolist()}, objects {'on' if self.objects else 'off'}, "
+                               f"viewer {'on' if self.viewer_on else 'off'}")
+
+    def _start_posture(self):
+        """(arm q, hand q) for sim.start = palm_level, else None (start_flange / start_quat)."""
+        sc = self.conf.get("sim") or {}
+        if sc.get("start") != "palm_level":
+            return None
+        from imitate_common.collision import CollisionModel
+        from imitate_common.hand_points import PalmTriangleHand
+        from sim.robot import arm_ik_clear
+
+        wrist = float(sc.get("wrist_deg", -65.0))
+        ph = PalmTriangleHand(self.conf["arm"]["T_flange_mount"], wrist_deg=wrist)
+        T = np.eye(4)
+        T[:3, :3] = [[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]   # palm down, fingers forward (+x)
+        T[:3, 3] = sc.get("palm_start", [0.55, 0.0, 0.30])
+        q_hand = hand.NEUTRAL_RAD.copy()
+        q_hand[hand.JOINT_NAMES.index("wrist")] = ph.wrist_q
+        guard = CollisionModel(self.conf["arm"]["T_flange_mount"], table_z=self.station.info["z_table"])
+        q_arm, _, margin, clear = arm_ik_clear(*ph.flange_for(T), guard, q_hand)
+        if q_arm is None:
+            self.get_logger().error("sim.start palm_level: no arm posture reaches it; starting at start_flange")
+            return None
+        self.get_logger().info(f"sim: palm level at {[round(float(v), 3) for v in T[:3, 3]]}, {margin:.2f} rad from the "
+                               f"arm's joint limits, {clear * 100:.1f} cm collision clearance")
+        return q_arm, q_hand
+
+    # --- inputs (what the real arm controller / hand_node receive) ----------------------------------------
+    def on_arm_cmd(self, msg):
+        if msg.header.frame_id != contract.ARM_FRAME:
+            self.get_logger().warning(f"arm command in frame {msg.header.frame_id!r} ignored", throttle_duration_sec=2)
+            return
+        pos, quat = pose_from_msg(msg)
+        with self.lock:
+            self.station.command_arm(pos, quat)
+
+    def on_hand_cmd(self, msg):
+        if not self.hand_on:
+            return
+        q = hand.reorder(msg.name, msg.position)
+        with self.lock:
+            q = np.where(np.isfinite(q), q, self.station.d.ctrl[self.station.hand_acts])
+            self.station.command_hand(q)
+
+    def _set_hand_torque(self, on):
+        st, m = self.station, self.station.m
+        with self.lock:
+            if on:
+                m.actuator_gainprm[st.hand_acts], m.actuator_biasprm[st.hand_acts] = (g.copy() for g in self.hand_gains)
+                st.d.ctrl[st.hand_acts] = st.hand_q()         # hold the current pose, no snap
+            else:
+                m.actuator_gainprm[st.hand_acts] = 0.0
+                m.actuator_biasprm[st.hand_acts] = 0.0
+            self.hand_on = on
+
+    def on_estop(self, request, response):
+        if request.data:
+            self._set_hand_torque(False)
+        response.success, response.message = True, "sim hand: torque off" if request.data else "no-op"
+        return response
+
+    def on_torque(self, request, response):
+        self._set_hand_torque(bool(request.data))
+        response.success, response.message = True, f"sim hand torque {'on' if request.data else 'off'}"
+        return response
+
+    def on_recover(self, request, response):
+        with self.lock:
+            was = self.station.reflex
+            self.station.recover()
+        response.success, response.message = True, f"recovered ({was or 'no reflex'})"
+        return response
+
+    def on_reset(self, request, response):
+        with self.lock:
+            self.station.reset(*self.start)
+            if self.start_q is not None:
+                self.station.reset(hand_q=self.start_q[1], q_arm=self.start_q[0])
+            self.reanchor = True
+        self._set_hand_torque(True)
+        response.success, response.message = True, "reset to the start pose"
+        return response
+
+    # --- outputs ------------------------------------------------------------------------------------------
+    def stamp(self):
+        return self.get_clock().now().to_msg()
+
+    def publish_hand(self):
+        with self.lock:
+            q = self.station.hand_q()
+        self.hand_pub.publish(joint_state_msg(self.stamp(), hand.JOINT_NAMES, q))
+
+    def publish_arm(self):
+        with self.lock:
+            pos, quat = self.station.flange_pose()
+            q, dq = self.station.arm_q(), self.station.d.qvel[self.station.arm.dofs].copy()
+        stamp = self.stamp()
+        self.arm_pub.publish(pose_msg(stamp, contract.ARM_FRAME, pos, quat))
+        self.arm_q_pub.publish(joint_state_msg(stamp, contract.ARM_JOINT_NAMES, q, dq))
+
+    def publish_objects(self):
+        with self.lock:
+            pts = self.station.object_points()
+        self.obj_pub.publish(points_msg(self.stamp(), contract.ARM_FRAME, pts.xyz, pts.obj_id))
+
+    def report(self):
+        """Terminal messages: new contacts (with itself, the table, the objects) and an arm that cannot reach its
+        command (more than 2 cm / 10 deg off for 0.5 s, or a joint at its limit)."""
+        from imitate_common.transforms import quat_angle
+
+        with self.lock:
+            st = self.station
+            now = st.active_contacts(self.obj_names)
+            pos, quat = st.flange_pose()
+            arm_mode = st.arm_mode
+            target = st.arm.target
+            q = st.arm_q()
+            lo, hi = st._arm_lo, st._arm_hi
+        for a, b in sorted(now - self.touching):
+            if b == "table" or b in self.obj_names or b.startswith("obj_"):
+                self.get_logger().info(f"contact: {a} / {b}")
+            else:   # rclpy: one call site, one severity
+                self.get_logger().error(f"self-collision: {a} / {b}")
+        self.touching = now
+        at_limit = [int(i) + 1 for i in np.nonzero(np.minimum(q - lo, hi - q) < 0.005)[0]]
+        if at_limit:
+            self.get_logger().warning(f"arm joint(s) {at_limit} at the limit", throttle_duration_sec=1.0)
+        if arm_mode == "cartesian" and target is not None:
+            from imitate_common.transforms import matrix_to_quat
+            err = float(np.linalg.norm(target[0] - pos))
+            rot = float(np.rad2deg(quat_angle(matrix_to_quat(target[1]), quat)))
+            if err > 0.02 or rot > 10:
+                self.off_since = self.off_since or time.monotonic()
+                if time.monotonic() - self.off_since > 0.5:
+                    self.get_logger().warning(f"arm cannot reach its command: {err * 1e3:.0f} mm / {rot:.0f} deg off",
+                                              throttle_duration_sec=1.0)
+            else:
+                self.off_since = None
+
+    def publish_state(self):
+        with self.lock:
+            st = self.station
+            state = {"t": round(st.t, 2), "reflex": st.reflex, "hand_torque": self.hand_on,
+                     "contacts": sorted({f"{a} / {b}" for a, b in st.contacts}),
+                     "self_contacts": sorted({f"{a} / {b}" for a, b in st.self_contacts})}
+        if state["reflex"] and (self.last_state or {}).get("reflex") != state["reflex"]:
+            self.get_logger().error(f"arm reflex: {state['reflex']} (arm stopped; call /sim/recover)")
+        self.last_state = state
+        self.state_pub.publish(String(data=json.dumps(state)))
+
+    def _draw_keypoints(self, viewer):
+        import mujoco
+
+        scn, kp = viewer.user_scn, self.keypoints
+        scn.ngeom = 0
+        if kp is None:
+            return
+        for i, p in enumerate(kp):
+            if scn.ngeom >= scn.maxgeom or not np.all(np.isfinite(p)):
+                continue
+            rgba = (0.1, 0.9, 0.2, 0.9) if i < 5 else (0.2, 0.4, 1.0, 0.9)
+            mujoco.mjv_initGeom(scn.geoms[scn.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [0.007, 0, 0], p.astype(float),
+                                np.eye(3).reshape(9), np.asarray(rgba, np.float32))
+            scn.ngeom += 1
+
+    # --- physics, in step with the wall clock -------------------------------------------------------------
+    def run(self):
+        viewer = None
+        if self.viewer_on:
+            import mujoco.viewer
+            viewer = mujoco.viewer.launch_passive(self.station.m, self.station.d)
+        wall0, sim0 = time.perf_counter(), self.station.t
+        due = [time.perf_counter()] * len(self.schedule)
+        next_view = time.perf_counter()
+        try:
+            while rclpy.ok() and (viewer is None or viewer.is_running()):
+                with self.lock:
+                    if self.reanchor:
+                        wall0, sim0, self.reanchor = time.perf_counter(), self.station.t, False
+                    goal = sim0 + (time.perf_counter() - wall0)
+                    if self.station.t < goal:
+                        self.station.step(min(goal - self.station.t, 0.005))
+                now = time.perf_counter()
+                for i, (period, publish) in enumerate(self.schedule):
+                    if now >= due[i]:
+                        publish()
+                        due[i] = max(due[i] + period, now - period)   # no burst after a stall
+                if viewer is not None and now >= next_view:          # ~60 fps is plenty
+                    with self.lock:
+                        self._draw_keypoints(viewer)
+                        viewer.sync()
+                    next_view = now + 1 / 60
+                time.sleep(0.0005)
+        finally:
+            if viewer is not None:
+                viewer.close()
+
+
+def main():
+    rclpy.init()
+    node = SimNode()
+    # one ROS thread: rclpy's MultiThreadedExecutor starved the physics loop (publish gaps up to 320 ms under 10 Hz
+    # commands, policy_node faulted on stale states); single-threaded: worst gap 11 ms
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    spin = threading.Thread(target=executor.spin, daemon=True)
+    spin.start()
+    try:
+        node.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -11,6 +11,9 @@ pixi run -e hw real           # ORCA hand + 2 OAK cameras + policy node + dashbo
                               # start the Franka controller on the NUC first
 ```
 
+Without the robot: `pixi run -e sim sim` runs the same station against the MuJoCo simulation (`deploy/nodes/sim_node.py`,
+ROS domain 42, dashboard on 8001); see `packages/sim/README.md`.
+
 ## What runs
 
 | Node | What | Topics |
@@ -37,6 +40,13 @@ ROS transport: `config/fastdds.xml` (set by pixi on activation) enlarges Fast DD
 With the default one, 640x480 camera frames arrived at ~5 Hz instead of 30.
 
 ## Safety limits
+
+Collision check (`safety.collision` in `config/station.yaml`, `deploy/safety.py`, default `mode: warn`): every command
+is checked with a capsule model of arm + hand (`imitate_common/collision.py`) at the arm joints it would lead to, and
+policy_node logs `self-collision: ...` or `pose out of reach (...)`. Nothing is changed (contact with objects and the
+table is what grasping needs; the arm's own reflexes stop it on hard contact). `mode: guard` also shortens steps near
+self-collision / the table. It needs the measured arm joints (`/paco/joint_states`); policy_node faults when they are
+missing or stale.
 
 The hand has no speed limit (`hand.max_step_deg: null`, as in rwr_system; the motors run current-based
 position control, which limits force): only its ranges of motion are enforced.

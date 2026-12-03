@@ -29,9 +29,17 @@ class Component:
         return cmd
 
 
-def components(calibrate=False, policy=True, tracker=False):
+def components(calibrate=False, policy=True, tracker=False, sim=False, viewer=False):
     """The station's processes, in start order. The arm is not one of them: its controller runs on the NUC.
-    tracker: the object tracker (needs the pixi `vision` env and a GPU)."""
+    tracker: the object tracker (needs the pixi `vision` env and a GPU).
+    sim: the MuJoCo simulation instead of the hand, cameras, tracker and arm (deploy.nodes.sim_node, pixi `sim` env;
+    never on ROS domain 7); viewer: open its MuJoCo window."""
+    if sim:
+        out = [Component("sim", "deploy.nodes.sim_node", "Simulation (MuJoCo: arm, hand, objects)", contract.ARM_POSE,
+                         (f"viewer:={str(viewer).lower()}",))]
+        if policy:
+            out.append(Component("policy", "deploy.nodes.policy_node", "Policy node", contract.POLICY_STATE))
+        return out
     out = [
         Component("hand", "deploy.nodes.hand_node", "Hand (ORCA)", contract.HAND_STATE,
                   (f"calibrate:={str(calibrate).lower()}",)),

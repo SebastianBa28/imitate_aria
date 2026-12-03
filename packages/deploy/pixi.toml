@@ -4,6 +4,7 @@
 #   pixi run test            # unit tests
 #   pixi run -e hw real      # ORCA hand + 2 OAK cameras + dashboard (the Franka controller runs on the NUC)
 #   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
+#   pixi run -e sim sim      # the same station against the MuJoCo simulation (packages/sim), ROS domain 42
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
 [workspace]
@@ -63,10 +64,19 @@ av = "*"                  # tools/replay_tracker.py reads packed recordings
 real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }
 replay-tracker = "python tools/replay_tracker.py"
 
+# --- simulation: the station against MuJoCo instead of the hardware (packages/sim/sim/ros_node.py) -------------
+[feature.sim.pypi-dependencies]
+mujoco = ">=3.2"
+
+[feature.sim.tasks]
+# never domain 7 (the real Franka's): the sim publishes the robot's own topics
+sim = { cmd = "ros2 launch launch/robot.launch.py sim:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml" } }
+
 [environments]
 default = { solve-group = "main" }
 hw = { features = ["hw"], solve-group = "main" }
 station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
+sim = { features = ["sim"], solve-group = "main" }
 
 [tasks]
 test = "pytest -q tests ../common/tests"

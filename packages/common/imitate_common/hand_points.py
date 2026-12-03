@@ -201,7 +201,8 @@ class PalmTriangleHand:
         self.wrist_lo, self.wrist_hi = (float(np.deg2rad(v)) for v in hand.ROM_DEG["wrist"])
         # the wrist's rotation axis in the triangle frame: R_flange_palm(w + d) = R_flange_palm(w) @ Rot(a, d)
         d = 1e-6
-        R = flange_to_palm(T_flange_mount, 0.0, self.model)[:3, :3].T @ flange_to_palm(T_flange_mount, d, self.model)[:3, :3]
+        R0 = flange_to_palm(T_flange_mount, 0.0, self.model)[:3, :3]
+        R = R0.T @ flange_to_palm(T_flange_mount, d, self.model)[:3, :3]
         a = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]]) / (2 * d)
         self.pitch_axis = self.T_palm_tri[:3, :3].T @ (a / np.linalg.norm(a))
         self._tri = {}
@@ -246,10 +247,22 @@ class PalmTriangleHand:
         res = self.ik.solve(tips, q_start=q_prev, wrist_q=self.wrist_q if wrist_q is None else wrist_q)
         return res.q, res.error
 
-    def solve(self, targets, q_prev):
-        """8 keypoint targets in the base frame -> (flange_pos, flange_quat, hand q (17,), tip errors (5,) m)."""
+    def pitch_from_triangle(self, T_base_tri):
+        """The palm's pitch (rad) relative to level: how far its knuckle direction (triangle +z, towards the
+        fingers) points below the horizontal (+ = fingertips down, the wrist's flexion direction). The base frame's
+        z is up (the Franka's base, gravity-aligned)."""
+        return float(np.arcsin(np.clip(-T_base_tri[2, 2], -1.0, 1.0)))
+
+    def solve(self, targets, q_prev, split_pitch=True):
+        """8 keypoint targets in the base frame -> (flange_pos, flange_quat, hand q (17,), tip errors (5,) m).
+
+        The palm triangle comes from the wrist and knuckle targets and the arm holds it rigidly; split_pitch: the
+        palm's pitch below level (pitch_from_triangle) goes to the ORCA wrist first (from the held wrist angle, within
+        its range) and the arm takes the rest; off: the wrist stays at the held angle. Either way the triangle lands
+        on the targets (the flange pose accounts for the wrist angle)."""
         targets = np.asarray(targets, dtype=np.float64)
         T = self.triangle_pose(targets)
-        pos, quat = self.flange_for(T)
-        q, err = self.solve_fingers(targets[:5], T, q_prev)
+        wrist = self.split_pitch(self.pitch_from_triangle(T))[0] if split_pitch else self.wrist_q
+        pos, quat = self.flange_for(T, wrist)
+        q, err = self.solve_fingers(targets[:5], T, q_prev, wrist_q=wrist)
         return pos, quat, q, err

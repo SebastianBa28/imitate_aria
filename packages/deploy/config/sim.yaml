@@ -1,0 +1,17 @@
+# Overrides for the simulation (pixi run -e sim sim), merged on top of station.yaml (deploy/config.py).
+# Everything else (limits, workspace, safety, hand mount, calibration) comes from station.yaml: what the sim tests is
+# what the real station runs.
+policy:
+  plugin: deploy.policies.sliders:SliderPolicy   # sliders standing in for the policy: 8 keypoints -> palm controller
+  checkpoint: null                               # (deploy.policies.demo:DemoPolicy: the station's default demo)
+  sliders: {wrist_deg: -65.0}                    # the ORCA wrist angle the palm controller holds (palm level)
+vision:
+  enabled: false                    # the sim publishes ground-truth object points itself
+station:
+  port: 8001                        # never collide with a real station on 8000
+sim:
+  reflexes: false                   # true: stop the arm on self-collision / > 60 N / joint limits, like libfranka
+                                    # (until /sim/recover); false: only log contacts and unreachable commands
+  start: palm_level                 # start with the palm level (ORCA wrist -65), as the palm controller expects
+  palm_start: [0.55, 0.0, 0.30]     # palm-triangle centre at the start (m, robot base frame); lower and the open
+                                    # thumb, hanging down from a level palm, starts within the table margin

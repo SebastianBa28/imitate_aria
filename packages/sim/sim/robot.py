@@ -59,6 +59,26 @@ def arm_ik_comfortable(pos, quat, seeds=200, seed=0, tol=2e-3):
     return best
 
 
+def arm_ik_clear(pos, quat, guard, hand_q, min_margin=0.2, seeds=300, seed=0, tol=2e-3):
+    """Of many Panda.ik solutions, among those at least min_margin rad from the joint limits, the one with the most
+    collision clearance (imitate_common.collision: arm links, hand vs arm, table). The posture furthest from the joint
+    limits alone can hang the elbow low or fold the arm onto itself. Returns (q, error, joint margin, clearance m)."""
+    panda = Panda()
+    rng = np.random.default_rng(seed)
+    best, fallback = None, None
+    for _ in range(seeds):
+        q, err = panda.ik(pos, quat, q_start=rng.uniform(panda.lower, panda.upper), iters=300)
+        if err >= tol:
+            continue
+        m, c = joint_margin(q), guard.clearance(q, hand_q)[0]
+        cand = (q, err, m, c)
+        if m >= min_margin and (best is None or c > best[3]):
+            best = cand
+        if fallback is None or m > fallback[2]:
+            fallback = cand
+    return best or fallback or (None, np.inf, -np.inf, -np.inf)
+
+
 @dataclass
 class ImpedanceGains:
     k_trans: float = 400.0     # N/m
@@ -154,6 +174,12 @@ class SimStation:
         self.d = mujoco.MjData(self.m)
         self.arm = CartesianImpedance(self.m, self.d, gains=gains)
         self.arm_joints = JointImpedance(self.m, self.d)
+        # reflexes like libfranka's: self-collision, contact force, joint position / velocity limits (Panda datasheet).
+        # Off by default: the sim reports contacts and unreachable poses instead of stopping (sim_node logs them)
+        self.reflexes = False
+        self.reflex_limits = {"contact_n": 60.0, "joint_limit_rad": 0.005}
+        self._arm_lo, self._arm_hi = Panda().lower, Panda().upper
+        self._arm_vmax = np.array([2.175, 2.175, 2.175, 2.175, 2.61, 2.61, 2.61])
         self.arm_mode = "cartesian"   # command_arm -> "cartesian", command_arm_joints -> "joint"
         self.hand_qadr = np.array([self.m.joint(n).qposadr[0] for n in hand.JOINT_NAMES])
         self.hand_acts = np.array([self.m.actuator(f"hand_{n}").id for n in hand.JOINT_NAMES])
@@ -203,7 +229,7 @@ class SimStation:
         table (the arm's base stands beside it)."""
         if not hasattr(self, "_mesh_geoms"):
             self._mesh_geoms = [g for g in range(self.m.ngeom)
-                                if self.m.geom_dataid[g] >= 0 and self.m.geom_contype[g] == sim_model.ROBOT_CONTYPE]
+                                if self.m.geom_dataid[g] >= 0 and self.m.geom_group[g] == sim_model.VISUAL_GROUP]
             self._scratch = mujoco.MjData(self.m)
         d = self._scratch
         q_arm, err = arm_ik(flange_pos, flange_quat, self.arm_q())
@@ -243,10 +269,13 @@ class SimStation:
         self.arm.reset()
         self.arm_joints.reset()
         self.arm_mode = "cartesian"
-        self.contacts = {}
+        self.contacts, self.self_contacts, self.max_contact_n = {}, {}, 0.0
+        self.reflex, self._reflex_armed_at = None, self.t
 
     # --- commands (what policy_node sends in Live) -------------------------------------------
     def command_arm(self, pos, quat_xyzw):
+        if self.reflex:
+            return
         if self.arm_mode != "cartesian":
             self.arm.reset()
             self.arm_mode = "cartesian"
@@ -254,6 +283,8 @@ class SimStation:
 
     def command_arm_joints(self, q):
         """Arm joint targets (7,) rad, clamped to the joint limits (sim only, see JointImpedance)."""
+        if self.reflex:
+            return
         panda = Panda()
         self.arm_joints.target = np.clip(np.asarray(q, dtype=np.float64), panda.lower, panda.upper)
         self.arm_mode = "joint"
@@ -266,15 +297,84 @@ class SimStation:
             (self.arm_joints if self.arm_mode == "joint" else self.arm).compute()
             mujoco.mj_step(self.m, self.d)
             self._record_contacts()
+            if self.reflexes and self.reflex is None:
+                why = self._reflex_reason()
+                if why:
+                    self.trigger_reflex(why)
+
+    def _body(self, g):
+        return self.m.body(self.m.geom_bodyid[g]).name
 
     def _record_contacts(self):
-        """Robot-vs-scene contacts so far: {(robot body, scene geom/body): first sim time}."""
-        for c in self.d.contact[:self.d.ncon]:
-            g = sorted((c.geom1, c.geom2), key=lambda g: self.m.geom_contype[g] != sim_model.ROBOT_CONTYPE)
-            if self.m.geom_contype[g[0]] != sim_model.ROBOT_CONTYPE:
+        """Contacts so far: robot vs scene in self.contacts, robot vs robot in self.self_contacts,
+        {(body, other): first sim time}; the largest robot contact force this step in self.max_contact_n."""
+        self.max_contact_n = 0.0
+        f6 = np.zeros(6)
+        for i, c in enumerate(self.d.contact[:self.d.ncon]):
+            r1 = self.m.geom_contype[c.geom1] == sim_model.ROBOT_CONTYPE
+            r2 = self.m.geom_contype[c.geom2] == sim_model.ROBOT_CONTYPE
+            if not (r1 or r2):
                 continue
-            other = self.m.geom(g[1]).name or self.m.body(self.m.geom_bodyid[g[1]]).name
-            self.contacts.setdefault((self.m.body(self.m.geom_bodyid[g[0]]).name, other), round(self.t, 2))
+            mujoco.mj_contactForce(self.m, self.d, i, f6)
+            self.max_contact_n = max(self.max_contact_n, abs(float(f6[0])))
+            if r1 and r2:
+                key = tuple(sorted((self._body(c.geom1), self._body(c.geom2))))
+                self.self_contacts.setdefault(key, round(self.t, 2))
+                continue
+            g = (c.geom1, c.geom2) if r1 else (c.geom2, c.geom1)
+            other = self.m.geom(g[1]).name or self._body(g[1])
+            self.contacts.setdefault((self._body(g[0]), other), round(self.t, 2))
+
+    def active_contacts(self, names=None):
+        """Robot contacts right now: {(robot body, other)}; other = another robot body (self-collision), "table",
+        or an object's name (names: obj index -> name, e.g. station.yaml vision.prompts)."""
+        out = set()
+        for c in self.d.contact[:self.d.ncon]:
+            r1 = self.m.geom_contype[c.geom1] == sim_model.ROBOT_CONTYPE
+            r2 = self.m.geom_contype[c.geom2] == sim_model.ROBOT_CONTYPE
+            if not (r1 or r2):
+                continue
+            if r1 and r2:
+                out.add(tuple(sorted((self._body(c.geom1), self._body(c.geom2)))))
+                continue
+            g, o = (c.geom1, c.geom2) if r1 else (c.geom2, c.geom1)
+            other = self.m.geom(o).name or self._body(o)
+            if other.startswith("obj_") and names:
+                k = int(other.split("_")[1])
+                other = names[k] if k < len(names) else other
+            out.add((self._body(g), other))
+        return out
+
+    # --- reflexes (what libfranka does on the real arm: stop and stay stopped until recovered) ------------------
+    def _reflex_reason(self):
+        new_self = [k for k, t in self.self_contacts.items() if t >= self._reflex_armed_at]
+        if new_self:
+            return f"self-collision {new_self[0][0]} / {new_self[0][1]}"
+        if self.max_contact_n > self.reflex_limits["contact_n"]:
+            return f"contact force {self.max_contact_n:.0f} N > {self.reflex_limits['contact_n']:.0f} N"
+        q, dq = self.arm_q(), self.d.qvel[self.arm.dofs]
+        near = np.minimum(q - self._arm_lo, self._arm_hi - q)
+        if np.any(near < self.reflex_limits["joint_limit_rad"]):
+            i = int(np.argmin(near))
+            return f"joint {i + 1} at its position limit"
+        over = np.abs(dq) > self._arm_vmax
+        if np.any(over):
+            i = int(np.argmax(np.abs(dq) / self._arm_vmax))
+            return f"joint {i + 1} velocity {abs(dq[i]):.2f} rad/s > {self._arm_vmax[i]:.2f}"
+        return None
+
+    def trigger_reflex(self, why):
+        """Stop the arm where it is (joint hold) and ignore arm commands until recover()."""
+        self.reflex = why
+        self.arm_joints.target = self.arm_q()
+        self.arm_mode = "joint"
+
+    def recover(self):
+        """Like "recover" on the real arm: accept commands again, holding the current pose."""
+        self.reflex = None
+        self._reflex_armed_at = self.t + self.m.opt.timestep
+        self.arm.reset()
+        self.arm_mode = "cartesian"
 
     # --- observations -------------------------------------------------------------------------
     @property
@@ -295,7 +395,8 @@ class SimStation:
     def keypoints(self):
         """(8, 3) ORCA keypoints in the base frame straight from MuJoCo (hand_points.KEYPOINT_NAMES order)."""
         s = self.d.site_xpos
-        return np.vstack([s[self.tip_sites], s[[self.site["palm"], self.site["index_knuckle"], self.site["pinky_knuckle"]]]])
+        palm = [self.site["palm"], self.site["index_knuckle"], self.site["pinky_knuckle"]]
+        return np.vstack([s[self.tip_sites], s[palm]])
 
     def object_points(self):
         """Ground-truth ObjectPoints in the base frame (what tracker_node publishes, with perfect tracking)."""

@@ -3,7 +3,10 @@
 The kinematic trees come from the same URDFs the deploy side uses (imitate_common/assets: panda_right.urdf,
 orcahand_v2_right.urdf), joint by joint, so MuJoCo's forward kinematics is the one the policy and IK assume
 (check_model.py tests this). Meshes are copies of rwr_system's viz models (src/viz/models/orcahand_v2/meshes/right,
-franka_panda/meshes/collision); each mesh is both drawn and collides (MuJoCo uses its convex hull).
+franka_panda/meshes/collision) and are only drawn (geom group 1). The robot collides through the capsules of
+imitate_common/assets/collision_capsules.json (group 3, hidden; packages/sim/fit_capsules.py fits them to these meshes):
+the same model the station's collision guard uses, so the sim's contacts and reflexes are what the guard protects
+against. (MuJoCo collides meshes as convex hulls, which fill every concave region: far coarser than the real parts.)
 
 Glue: flange (right_link8) -> adapter plate (station.yaml arm.T_flange_mount) -> ORCA `mount` link, the same chain as
 imitate_common.hand_points.flange_to_palm.
@@ -53,8 +56,10 @@ PANDA_MASS = {"right_link1": 4.97, "right_link2": 0.65, "right_link3": 3.23, "ri
 ORCA_MASS = {"forearm": 0.35, "tower": 0.15, "palm": 0.15, "thumb_tp": 0.03}
 FINGER_SEGMENT_MASS = 0.02
 
-# contact groups: robot geoms touch the scene, never each other; the scene touches both
-ROBOT_CONTYPE, ROBOT_CONAFF = 2, 1
+# contact groups: robot geoms touch the scene and each other (self-collision; MuJoCo skips parent-child pairs, pairs
+# touching in the rest poses are excluded in build), the scene touches both
+ROBOT_CONTYPE, ROBOT_CONAFF = 2, 3
+VISUAL_GROUP, COLLISION_GROUP = 1, 3     # robot meshes (drawn, no contacts) / capsules (contacts, hidden)
 SCENE_CONTYPE, SCENE_CONAFF = 1, 3
 
 DEFAULTS = {
@@ -102,8 +107,7 @@ def _add_chain(spec, body, link, children, visuals, masses, default_mass, prefix
         if j.child in visuals:
             mesh, offset = visuals[j.child]
             child.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"{prefix}{mesh}", pos=offset,
-                           contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF, material=f"{prefix}mat",
-                           friction=[1.0, 0.02, 0.001], condim=4)
+                           contype=0, conaffinity=0, group=VISUAL_GROUP, material=f"{prefix}mat")
         _add_chain(spec, child, j.child, children, visuals, masses, default_mass, prefix, hinge)
 
 
@@ -182,7 +186,7 @@ def build(conf, sim_conf=None):
 
     base = wb.add_body(name="right_link0")
     base.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="panda_link0", contype=0, conaffinity=0,
-                  material="panda_mat")
+                  group=VISUAL_GROUP, material="panda_mat")
     panda_vis = {f"right_link{i}": (f"link{i}", (0, 0, 0)) for i in range(1, 8)}
     _add_chain(spec, base, "right_link0", _tree(panda), panda_vis, PANDA_MASS, 0.0, "panda_", arm_hinge)
     flange = spec.body("right_link8")
@@ -211,6 +215,32 @@ def build(conf, sim_conf=None):
     orca_vis = {k: (m, o) for k, (m, o) in ORCA_VISUALS.items()}
     _add_chain(spec, root, "hand_root", _tree(orca), orca_vis, ORCA_MASS, FINGER_SEGMENT_MASS,
                "orca_", hand_hinge)
+
+    # collision capsules (the collision guard's model)
+    from imitate_common.collision import CAPSULES_PATH
+    if CAPSULES_PATH.exists():
+        for link, caps in json.loads(CAPSULES_PATH.read_text()).items():
+            if link == "right_link0":
+                continue          # the base sits on its pedestal beside the table
+            body = spec.body(link)
+            for c in (caps if isinstance(caps, list) else [caps]):
+                a, b = np.asarray(c["a"]), np.asarray(c["b"])
+                if np.linalg.norm(b - a) < 1e-6:
+                    body.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[c["r"], 0, 0], pos=a,
+                                  contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF, group=COLLISION_GROUP,
+                                  friction=[1.0, 0.02, 0.001], condim=4, rgba=[1, 0.5, 0.2, 0.3])
+                else:
+                    body.add_geom(type=mujoco.mjtGeom.mjGEOM_CAPSULE, fromto=[*a, *b], size=[c["r"], 0, 0],
+                                  contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF, group=COLLISION_GROUP,
+                                  friction=[1.0, 0.02, 0.001], condim=4, rgba=[1, 0.5, 0.2, 0.3])
+
+    # no contacts inside the hand: the convex hulls of palm and finger bases overlap (the thumb base sits in the palm's
+    # hull), and how the fingers touch each other is the hand's own mechanics, not something the arm would feel.
+    # Hand vs arm and arm vs arm stay on (self-collision).
+    hand_bodies = ["adapter_plate"] + [j.child for j in orca]
+    for i, b1 in enumerate(hand_bodies):
+        for b2 in hand_bodies[i + 1:]:
+            spec.add_exclude(bodyname1=b1, bodyname2=b2)
 
     # keypoint sites, hand_points.orca_keypoints: tips, wrist = palm origin, knuckle = MCP joint (= *_pp origin)
     for f in FINGERS:
@@ -263,4 +293,27 @@ def build(conf, sim_conf=None):
             pos, quat = _pose(T)
             wb.add_camera(name=name, pos=pos, quat=quat, fovy=float(np.rad2deg(2 * np.arctan(h / 2 / K[1, 1]))))
     wb.add_camera(name="overview", pos=[1.35, -0.85, 0.75], xyaxes=[0.53, 0.85, 0, -0.35, 0.22, 0.91])
+    _exclude_rest_contacts(spec)
     return spec, {"z_table": z_table, "sim_conf": sc, "calib": calib}
+
+
+def _exclude_rest_contacts(spec):
+    """Exclude robot-robot pairs whose capsules touch in the rest poses (capsules are fatter than the parts)."""
+    from imitate_common.arm_kinematics import READY_Q, Panda
+
+    m = spec.compile()
+    d = mujoco.MjData(m)
+    arm = [m.joint(n).qposadr[0] for n in contract.ARM_JOINT_NAMES]
+    hq = [m.joint(n).qposadr[0] for n in hand.JOINT_NAMES]
+    q_down = Panda().ik([0.45, 0.0, 0.40], [1.0, 0.0, 0.0, 0.0], iters=300)[0]
+    pairs = set()
+    for qa in (READY_Q, q_down):
+        for qh in (hand.NEUTRAL_RAD, np.zeros(hand.NUM_JOINTS)):
+            d.qpos[:] = 0
+            d.qpos[arm], d.qpos[hq] = qa, np.clip(qh, hand.LOWER_RAD, hand.UPPER_RAD)
+            mujoco.mj_forward(m, d)
+            for c in d.contact[:d.ncon]:
+                if m.geom_contype[c.geom1] == ROBOT_CONTYPE and m.geom_contype[c.geom2] == ROBOT_CONTYPE:
+                    pairs.add(tuple(sorted((m.body(m.geom_bodyid[c.geom1]).name, m.body(m.geom_bodyid[c.geom2]).name))))
+    for b1, b2 in sorted(pairs):
+        spec.add_exclude(bodyname1=b1, bodyname2=b2)

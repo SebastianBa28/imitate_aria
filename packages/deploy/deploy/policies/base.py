@@ -35,6 +35,8 @@ class Action:
     arm_pos: np.ndarray | None = None  # (3,) m target; None = hold
     arm_quat: np.ndarray | None = None
     info: dict = field(default_factory=dict)  # extra numbers to plot in the dashboard (name -> float)
+    keypoints: np.ndarray | None = None  # (K, 3) the hand keypoint targets behind this action, robot frame (shown
+                                         # in the sim's viewer; policy_node publishes them on POLICY_KEYPOINTS)
 
 
 class Policy:

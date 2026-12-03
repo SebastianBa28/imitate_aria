@@ -7,6 +7,9 @@ from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2, PointFie
 # images: drop frames rather than queue them
 SENSOR_QOS = QoSProfile(depth=2, reliability=ReliabilityPolicy.BEST_EFFORT,
                         history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.VOLATILE)
+# robot state streams (joint states, poses) where only the newest message matters: reliable, but keep just one
+LATEST_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                        history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.VOLATILE)
 # state/info topics a late subscriber must still receive
 LATCHED_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                          history=HistoryPolicy.KEEP_LAST, durability=DurabilityPolicy.TRANSIENT_LOCAL)

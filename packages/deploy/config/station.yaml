@@ -20,6 +20,17 @@ arm:
   # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). imitate_common.hand_points.flange_to_palm
   T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
 
+safety:
+  collision:                        # deploy/safety.py, imitate_common/collision.py (capsules); needs the measured arm
+    mode: warn                      # joints (/paco/joint_states). warn: log when a command would make the robot hit
+                                    # itself or is out of reach, change nothing (objects and the table may be touched:
+                                    # grasping); guard: also shorten such steps and keep margins (blocks grasping);
+                                    # off: no check
+    margin_m: 0.02                  # guard only: arm links or hand vs arm closer than margin_m,
+    table_margin_m: 0.01            # or the robot closer than this to the table top
+    table_from_calibration: true    # table top z from cameras.calibration (T_base_world); or set table_z (m)
+    table_x_min: 0.15               # the table check only applies over the table (x > this, robot base frame)
+
 cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
   calibration: config/cameras/calib.json   # scene_calib.py + scene_handeye.py (aina branch): T_world_cam per camera,
                                            # T_base_world, depth correction. Copied from raw_data/scene/calib_dec1
