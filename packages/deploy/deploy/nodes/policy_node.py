@@ -31,10 +31,10 @@ from std_msgs.msg import String
 
 from deploy import config as cfg
 from deploy.policies.base import CameraFrame, ObjectPoints, Observation
+from deploy.safety import ActionFilter
 from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, points_from_msg,
                              pose_from_msg, pose_msg, stamp_to_sec)
 from imitate_common import contract, hand
-from imitate_common.transforms import quat_normalize, step_pose
 
 
 def load_policy(conf):
@@ -49,15 +49,9 @@ class PolicyNode(Node):
         pc, ac = self.conf["policy"], self.conf["arm"]
         self.policy = load_policy(self.conf)
         self.uses_arm = bool(pc.get("uses_arm", True))
-        hs = self.conf["hand"].get("max_step_deg")
-        self.hand_step = None if hs is None else np.deg2rad(hs)  # None: no per-tick limit
-        self.arm_step_m, self.arm_step_rad = ac["max_step_m"], np.deg2rad(ac["max_step_deg"])
-        ws = ac["workspace"]
-        self.ws_lo = np.array([ws["x"][0], ws["y"][0], ws["z"][0]])
-        self.ws_hi = np.array([ws["x"][1], ws["y"][1], ws["z"][1]])
+        self.filter = ActionFilter(self.conf)   # clamps, step limits, max lead (shared with the simulator)
         self.home = None if ac.get("home") is None else np.asarray(ac["home"], dtype=np.float64)
         self.hand_stale, self.arm_stale = pc["stale_s"], ac["stale_s"]
-        self.arm_max_lead = ac.get("max_lead_m", 0.02)
         self.arm_frame = None
 
         self.status, self.mode, self.message, self.steps = "idle", "preview", "", 0
@@ -67,7 +61,6 @@ class PolicyNode(Node):
         self.needs_objects = bool(getattr(self.policy, "needs_object_points", False))
         self.objects, self.t_objects = None, None
         self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
-        self.last_hand = self.last_arm = None
         self.last_tick = None
 
         self.create_subscription(JointState, contract.HAND_STATE, self.on_hand, 10)
@@ -188,8 +181,7 @@ class PolicyNode(Node):
             reason = self.stale_reason() or self.arm_controller_reason()
             if reason:
                 return False, reason
-            self.last_hand = self.hand_q.copy()
-            self.last_arm = (self.arm[0].copy(), self.arm[1].copy()) if self.uses_arm else None
+            self.filter.reset(self.hand_q, self.arm if self.uses_arm else None)
             if cmd == "start":
                 try:
                     self.policy.reset(self.observation())
@@ -231,30 +223,15 @@ class PolicyNode(Node):
             hand_t = hand.NEUTRAL_RAD
             arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
 
-        hand_clip = arm_clip = 0.0
-        if hand_t is not None:
-            raw = np.asarray(hand_t, dtype=np.float64)
-            self.last_hand = hand.step_limit(self.last_hand, hand.clamp_rad(raw), self.hand_step)
-            hand_clip = float(np.rad2deg(np.nanmax(np.abs(raw - self.last_hand))))
-        if arm_t is not None and self.last_arm is not None:
-            raw_pos = np.asarray(arm_t[0], dtype=np.float64)
-            target = np.clip(raw_pos, self.ws_lo, self.ws_hi)
-            pos, quat = step_pose(*self.last_arm, target, quat_normalize(arm_t[1]), self.arm_step_m, self.arm_step_rad)
-            if self.mode == "live":  # no wind-up: stay within max_lead of where the arm actually is
-                lead = pos - self.arm[0]
-                dist = float(np.linalg.norm(lead))
-                if dist > self.arm_max_lead:
-                    pos = self.arm[0] + lead * (self.arm_max_lead / dist)
-            self.last_arm = (pos, quat)
-            arm_clip = float(np.linalg.norm(raw_pos - pos) * 1e3)
+        last_hand, last_arm, hand_clip, arm_clip = self.filter.apply(hand_t, arm_t, self.mode == "live", self.arm)
 
         stamp = self.get_clock().now().to_msg()
-        hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand)
+        hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, last_hand)
         self.action_hand_pub.publish(hand_msg)
         if self.mode == "live":
             self.hand_cmd_pub.publish(hand_msg)
-        if self.last_arm is not None:
-            arm_msg = pose_msg(stamp, contract.ARM_FRAME, *self.last_arm)
+        if last_arm is not None:
+            arm_msg = pose_msg(stamp, contract.ARM_FRAME, *last_arm)
             self.action_arm_pub.publish(arm_msg)
             if self.mode == "live":
                 self.arm_cmd_pub.publish(arm_msg)

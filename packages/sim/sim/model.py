@@ -1,0 +1,262 @@
+"""Builds the MuJoCo scene: Franka Panda + ORCA v2 right hand on its flange, the table, the objects, the cameras.
+
+The kinematic trees come from the same URDFs the deploy side uses (imitate_common/assets: panda_right.urdf,
+orcahand_v2_right.urdf), joint by joint, so MuJoCo's forward kinematics is the one the policy and IK assume
+(check_model.py tests this). Meshes are copies of rwr_system's viz models (src/viz/models/orcahand_v2/meshes/right,
+franka_panda/meshes/collision); each mesh is both drawn and collides (MuJoCo uses its convex hull).
+
+Glue: flange (right_link8) -> adapter plate (station.yaml arm.T_flange_mount) -> ORCA `mount` link, the same chain as
+imitate_common.hand_points.flange_to_palm.
+
+Frames: the MuJoCo world is the robot base frame (= contract.ARM_FRAME "world" of the controller = the frame of the
+policy's keypoints and object points). The table top and the cameras come from the station calibration
+(cameras.calibration: T_base_world, T_world_cam).
+
+Names: arm joints right_joint1..7, hand joints = hand.JOINT_NAMES, bodies = URDF link names, sites "flange",
+"palm", "<finger>_tip", "index_knuckle", "pinky_knuckle"; actuators "arm_<joint>" (torque) and "hand_<joint>"
+(position); objects "obj_<k>" (free bodies, vision.prompts order).
+"""
+import json
+from pathlib import Path
+
+import mujoco
+import numpy as np
+
+from imitate_common import contract, hand
+from imitate_common.arm_kinematics import URDF_PATH as PANDA_URDF
+from imitate_common.orca_kinematics import FINGERS
+from imitate_common.orca_kinematics import URDF_PATH as ORCA_URDF
+from imitate_common.urdf import load_joints, rpy_matrix
+
+ASSETS = Path(__file__).parent / "assets"
+MESHES = ASSETS / "meshes"
+
+# visual mesh and its origin in the link frame, from rwr_system's orcahand_v2.urdf.xacro (rpy all 0 there)
+ORCA_VISUALS = {
+    "forearm": ("ForeArmStructure-Model", (0, 0, 0)),
+    "tower": ("TopTower-Model", (0, 0, 0)),
+    "palm": ("R-Carpals", (-0.005, -0.0018770780631086805, 0.049500000670552255)),
+    "pinky_ap": ("P-AP", (-0.01775, 0, -0.001)), "pinky_pp": ("P-PP", (0, 0, 0)),
+    "pinky_fingertip_assembly": ("P-FingerTipAssembly", (0, 0, 0)),
+    "ring_ap": ("M-AP", (-0.01925, 0, -0.001)), "ring_pp": ("M-PP", (0, 0, 0)),
+    "ring_fingertip_assembly": ("M-FingerTipAssembly", (0, 0, 0)),
+    "middle_ap": ("M-AP", (-0.01925, 0, -0.001)), "middle_pp": ("M-PP", (0, 0, 0)),
+    "middle_fingertip_assembly": ("M-FingerTipAssembly", (0, 0, 0)),
+    "index_ap": ("I-AP-R", (-0.01875, 0, -0.001)), "index_pp": ("I-PP", (0, 0, 0)),
+    "index_fingertip_assembly": ("I-FingerTipAssembly", (0, 0, 0)),
+    "thumb_tp": ("T-TP-R", (0, 0, -0.00385)), "thumb_ap": ("R-T-AP", (-0.028, 0, 0)),
+    "thumb_pp": ("T-PP", (0, 0, 0)), "thumb_dp": ("T-DP", (0, 0, 0)),
+}
+# rough masses (kg); the real links' inertias are unknown (the xacro's are in other units)
+PANDA_MASS = {"right_link1": 4.97, "right_link2": 0.65, "right_link3": 3.23, "right_link4": 3.59,
+              "right_link5": 1.23, "right_link6": 1.67, "right_link7": 0.74}
+ORCA_MASS = {"forearm": 0.35, "tower": 0.15, "palm": 0.15, "thumb_tp": 0.03}
+FINGER_SEGMENT_MASS = 0.02
+
+# contact groups: robot geoms touch the scene, never each other; the scene touches both
+ROBOT_CONTYPE, ROBOT_CONAFF = 2, 1
+SCENE_CONTYPE, SCENE_CONAFF = 1, 3
+
+DEFAULTS = {
+    "timestep": 0.001,
+    "table": {"size": [0.5, 0.6], "center": [0.55, 0.0], "board_z_m": 0.005},
+    "arm": {"damping": 1.0, "armature": 0.1},
+    "hand": {"kp": 1.5, "kv": 0.03, "force": 1.0, "damping": 0.02, "armature": 0.002},
+    # objects in vision.prompts order: box half-sizes (m), mass, start position on the table (x, y), yaw (deg)
+    "objects": [
+        {"shape": "cube", "half": [0.0285, 0.0285, 0.0285], "mass": 0.09, "xy": [0.45, 0.12], "yaw": 20},
+        {"shape": "tray", "half": [0.12, 0.09, 0.035], "wall": 0.004, "mass": 0.2, "xy": [0.50, -0.12], "yaw": 0},
+    ],
+}
+
+
+def _pose(T):
+    """4x4 -> (pos, MuJoCo quat (w, x, y, z))."""
+    q = np.zeros(4)
+    mujoco.mju_mat2Quat(q, np.ascontiguousarray(T[:3, :3]).reshape(9))
+    return T[:3, 3].copy(), q
+
+
+def _tree(joints):
+    """children[link] = joints whose parent is link (URDF order)."""
+    children = {}
+    for j in joints:
+        children.setdefault(j.parent, []).append(j)
+    return children
+
+
+def _add_chain(spec, body, link, children, visuals, masses, default_mass, prefix, hinge):
+    """Adds the URDF subtree below `link` under MuJoCo `body` (whose frame is `link`'s frame)."""
+    for j in children.get(link, []):
+        pos, quat = _pose(j.origin)
+        child = body.add_body(name=j.child, pos=pos, quat=quat)
+        m = masses.get(j.child, default_mass if j.type == "revolute" else 0.0)
+        if m > 0:
+            child.mass, child.ipos = m, [0, 0, 0]
+            child.inertia = [m * 2.5e-4] * 3 if m < 0.5 else [m * 4e-3] * 3
+            child.explicitinertial = True
+        if j.type == "revolute":
+            hinge(child, j)
+        if j.child in visuals:
+            mesh, offset = visuals[j.child]
+            child.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname=f"{prefix}{mesh}", pos=offset,
+                           contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF, material=f"{prefix}mat",
+                           friction=[1.0, 0.02, 0.001], condim=4)
+        _add_chain(spec, child, j.child, children, visuals, masses, default_mass, prefix, hinge)
+
+
+def load_calibration(conf):
+    from deploy import config as cfg
+
+    path = (conf.get("cameras") or {}).get("calibration")
+    if not path:
+        return None
+    path = cfg.resolve(path)
+    return json.loads(Path(path).read_text()) if path.exists() else None
+
+
+def table_height(calib, board_z_m):
+    """Table top z in the robot base frame: the calibration board's plane, board_z_m below its surface."""
+    if calib is None:
+        return 0.0
+    T = np.asarray(calib["T_base_world"])
+    return float((T @ [0.3, 0.1, -board_z_m, 1.0])[2])
+
+
+def build(conf, sim_conf=None):
+    """MjSpec of the whole scene. conf = station.yaml, sim_conf overrides DEFAULTS (shallow per section)."""
+    sc = {k: (dict(v, **(sim_conf or {}).get(k, {})) if isinstance(v, dict) else (sim_conf or {}).get(k, v))
+          for k, v in DEFAULTS.items()}
+    spec = mujoco.MjSpec()
+    spec.modelname = "imitate_station"
+    spec.option.timestep = sc["timestep"]
+    spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
+    spec.option.noslip_iterations = 3
+    spec.compiler.autolimits = True
+    spec.compiler.degree = False   # joint ranges in rad (MJCF's default is degrees)
+    spec.visual.global_.offwidth, spec.visual.global_.offheight = 1280, 720
+    spec.stat.center, spec.stat.extent = [0.4, 0.0, 0.2], 1.0
+
+    # --- assets
+    spec.add_texture(name="grid", type=mujoco.mjtTexture.mjTEXTURE_2D, builtin=mujoco.mjtBuiltin.mjBUILTIN_CHECKER,
+                     rgb1=[0.25, 0.27, 0.3], rgb2=[0.2, 0.22, 0.25], width=300, height=300)
+    spec.add_material(name="floor", textures=["", "grid"], texrepeat=[8, 8])
+    spec.add_material(name="table", rgba=[0.62, 0.5, 0.38, 1])
+    spec.add_material(name="panda_mat", rgba=[0.92, 0.92, 0.94, 1])
+    spec.add_material(name="orca_mat", rgba=[0.97, 0.97, 0.97, 1])
+    spec.add_material(name="plate", rgba=[0.15, 0.15, 0.15, 1])
+    for f in sorted((MESHES / "orca").glob("*.stl")):
+        spec.add_mesh(name=f"orca_{f.stem}", file=str(f), scale=[0.001] * 3)
+    for f in sorted((MESHES / "panda").glob("*.stl")):
+        spec.add_mesh(name=f"panda_{f.stem}", file=str(f))
+
+    wb = spec.worldbody
+    spec.add_texture(type=mujoco.mjtTexture.mjTEXTURE_SKYBOX, builtin=mujoco.mjtBuiltin.mjBUILTIN_GRADIENT,
+                     rgb1=[0.55, 0.65, 0.8], rgb2=[0.1, 0.1, 0.15], width=256, height=256)
+    wb.add_light(pos=[0.5, 0, 2.0], dir=[0, 0, -1], diffuse=[0.7, 0.7, 0.7], castshadow=True)
+    wb.add_light(pos=[-0.5, 1.0, 1.5], dir=[0.5, -0.6, -0.6], diffuse=[0.3, 0.3, 0.3], castshadow=False)
+
+    # --- table (its top is the calibrated board plane)
+    calib = load_calibration(conf)
+    z_table = table_height(calib, sc["table"]["board_z_m"])
+    tx, ty = sc["table"]["size"]
+    cx, cy = sc["table"]["center"]
+    wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[tx / 2, ty / 2, 0.02],
+                pos=[cx, cy, z_table - 0.02], material="table", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
+    wb.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, z_table - 0.75],
+                material="floor", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
+    wb.add_geom(name="pedestal", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.12, 0.12, 0.375],
+                pos=[-0.04, 0, z_table - 0.375 - 0.001], rgba=[0.3, 0.3, 0.32, 1], contype=0, conaffinity=0)
+
+    # --- Panda
+    ac = sc["arm"]
+    panda = load_joints(PANDA_URDF)
+    lims = {j.name: (j.lower, j.upper) for j in panda}
+    effort = {f"right_joint{i}": e for i, e in enumerate([87, 87, 87, 87, 12, 12, 12], 1)}
+
+    def arm_hinge(body, j):
+        body.add_joint(name=j.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=j.axis, range=list(lims[j.name]),
+                       damping=ac["damping"], armature=ac["armature"])
+
+    base = wb.add_body(name="right_link0")
+    base.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="panda_link0", contype=0, conaffinity=0,
+                  material="panda_mat")
+    panda_vis = {f"right_link{i}": (f"link{i}", (0, 0, 0)) for i in range(1, 8)}
+    _add_chain(spec, base, "right_link0", _tree(panda), panda_vis, PANDA_MASS, 0.0, "panda_", arm_hinge)
+    flange = spec.body("right_link8")
+    flange.add_site(name="flange", size=[0.01] * 3, rgba=[1, 0.3, 0.1, 0.6])
+
+    # --- adapter plate + ORCA (hand_root placed so that its `mount` link sits on the plate)
+    v = np.asarray(conf["arm"]["T_flange_mount"], dtype=np.float64)
+    T_flange_plate = np.eye(4)
+    T_flange_plate[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
+    T_flange_plate[:3, 3] = v[:3]
+    orca = load_joints(ORCA_URDF)
+    T_root_mount = next(j.origin for j in orca if j.child == "mount")
+    plate = flange.add_body(name="adapter_plate", pos=_pose(T_flange_plate)[0], quat=_pose(T_flange_plate)[1])
+    plate.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.04, v[2] / 2], pos=[0, 0, -v[2] / 2],
+                   material="plate", contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF)
+    pos, quat = _pose(np.linalg.inv(T_root_mount))
+    root = plate.add_body(name="hand_root", pos=pos, quat=quat)
+
+    hc = sc["hand"]
+    rom = {n: (lo, hi) for n, lo, hi in zip(hand.JOINT_NAMES, hand.LOWER_RAD, hand.UPPER_RAD)}
+
+    def hand_hinge(body, j):
+        body.add_joint(name=j.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=j.axis, range=list(rom[j.name]),
+                       damping=hc["damping"], armature=hc["armature"])
+
+    orca_vis = {k: (m, o) for k, (m, o) in ORCA_VISUALS.items()}
+    _add_chain(spec, root, "hand_root", _tree(orca), orca_vis, ORCA_MASS, FINGER_SEGMENT_MASS,
+               "orca_", hand_hinge)
+
+    # keypoint sites, hand_points.orca_keypoints: tips, wrist = palm origin, knuckle = MCP joint (= *_pp origin)
+    for f in FINGERS:
+        spec.body(f"{f}_fingertip").add_site(name=f"{f}_tip", size=[0.004] * 3, rgba=[0.1, 0.8, 0.2, 1])
+    spec.body("palm").add_site(name="palm", size=[0.006] * 3, rgba=[0.1, 0.4, 1, 1])
+    spec.body("index_pp").add_site(name="index_knuckle", size=[0.004] * 3, rgba=[0.1, 0.4, 1, 1])
+    spec.body("pinky_pp").add_site(name="pinky_knuckle", size=[0.004] * 3, rgba=[0.1, 0.4, 1, 1])
+
+    # --- actuators: arm torque (the Python controller computes it), hand position servos
+    for n in contract.ARM_JOINT_NAMES:
+        spec.add_actuator(name=f"arm_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT,
+                          ctrlrange=[-effort[n], effort[n]])
+    for n in hand.JOINT_NAMES:
+        a = spec.add_actuator(name=f"hand_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT)
+        a.set_to_position(kp=hc["kp"], kv=hc["kv"])
+        a.ctrlrange = list(rom[n])
+        a.forcerange = [-hc["force"], hc["force"]]
+
+    # --- objects (free bodies on the table)
+    for k, oc in enumerate(sc["objects"]):
+        half = np.asarray(oc["half"], dtype=np.float64)
+        yaw = np.deg2rad(oc.get("yaw", 0.0))
+        body = wb.add_body(name=f"obj_{k}", pos=[*oc["xy"], z_table + half[2] + 1e-4],
+                           quat=[np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
+        body.add_freejoint(name=f"obj_{k}_free")
+        geom = dict(contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF, friction=[1.0, 0.02, 0.001], condim=4)
+        if oc["shape"] == "cube":
+            body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=half, mass=oc["mass"], rgba=[0.85, 0.2, 0.15, 1],
+                          **geom)
+        else:  # open tray: floor + 4 walls
+            w = oc["wall"]
+            parts = [([half[0], half[1], w / 2], [0, 0, -half[2] + w / 2])]
+            parts += [([w / 2, half[1], half[2]], [s * (half[0] - w / 2), 0, 0]) for s in (-1, 1)]
+            parts += [([half[0], w / 2, half[2]], [0, s * (half[1] - w / 2), 0]) for s in (-1, 1)]
+            for size, pos in parts:
+                body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=size, pos=pos, mass=oc["mass"] / 5,
+                              rgba=[0.72, 0.55, 0.35, 1], **geom)
+
+    # --- the station cameras (OpenCV convention in calib.json -> MuJoCo camera looks along -z, y up)
+    if calib is not None:
+        T_base_world = np.asarray(calib["T_base_world"])
+        for name in contract.CAMERAS:
+            c = calib["cameras"].get(name)
+            if c is None:
+                continue
+            T = T_base_world @ np.asarray(c["T_world_cam"]) @ np.diag([1.0, -1.0, -1.0, 1.0])
+            K, (w, h) = np.asarray(c["K"]), c["size"]
+            pos, quat = _pose(T)
+            wb.add_camera(name=name, pos=pos, quat=quat, fovy=float(np.rad2deg(2 * np.arctan(h / 2 / K[1, 1]))))
+    wb.add_camera(name="overview", pos=[1.35, -0.85, 0.75], xyaxes=[0.53, 0.85, 0, -0.35, 0.22, 0.91])
+    return spec, {"z_table": z_table, "sim_conf": sc, "calib": calib}

@@ -32,6 +32,7 @@ dependencies = [
     "open3d",
     # LeRobot dataset building + upload (packages/data/log.py)
     "lerobot[dataset]>=0.7",
+    "mujoco>=4.1.0",
 ]
 
 [tool.uv]
