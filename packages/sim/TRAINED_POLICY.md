@@ -7,10 +7,14 @@ a floating ORCA hand with no arm at all. Branch `simulation`, state of 2026-12-0
 - **Part 1, User guide**: how to run every test, what we did, what we found, what changed.
 - **Part 2, Agent guide**: the context a coding agent needs to continue (give it this file).
 
-**Bottom line so far:** the policies move in roughly the right direction (down toward the cube, then toward the
-tray) but are not precise enough to pick the cube, even on a floating hand that is always exactly where they ask.
-How the plans are played (anchoring, cross-fade, slowdown) makes the motion smooth but does not change that. The
-problem is the models; the next step is retraining (see "What we think should change in training").
+**Bottom line so far:** with the default checkpoints (`best`) the policies move roughly the right way but miss the
+cube, even on a floating hand that is always exactly where they ask. **Early checkpoints do much better** (use
+`checkpoint:=ep300` for ours, `ep200` for AINA). **Where the hand starts decides success**: on the floating hand with
+the scripted grasp, over all 52 demo layouts, a start low and ~20 cm from the cube (like demos 2-28) gives a pick and
+place in 13-14 of 52 layouts, while a high, far start (like demos 29-53, and the sim's default) almost never works,
+even on layouts the model was trained on (item 12). The models read the cube but follow it only ~60 %, and they
+cannot chain plans over a long approach. How the plans are played (anchoring, cross-fade) makes the motion smooth
+but matters little for success. The models still need retraining (see "What we think should change in training").
 
 The rest of the simulation (MuJoCo model, slider teleop, collision model, ROS sim) is in [README.md](README.md).
 
@@ -127,13 +131,25 @@ long (15, 5, 0, 3). They combine freely.
 ### Experiments (rerun the numbers below)
 
 ```bash
-uv run python packages/sim/experiments/checkpoints.py ours ep100 ep200 best        # repo root, no sim
+uv run python packages/sim/experiments/checkpoints.py ours all                     # repo root, no sim: every epoch
+uv run python packages/sim/experiments/scan_pick.py aina ep200 best --chunk anchor  # floating hand + scripted grasp
+uv run python packages/sim/experiments/scan_pick.py aina ep200 --episodes all --hand-start near -v   # item 12
+uv run python packages/sim/experiments/cube_shift.py ours best ep300 [--show 8]     # test 1: does it read the cube?
+uv run python packages/sim/experiments/history_test.py ours best [--show 8]         # test 2: does it copy its motion?
+uv run python packages/sim/experiments/closed_loop.py ours best --steps 1,5,10,30   # test 3: model-only rollouts
 cd packages/deploy
 pixi run -e sim-policy python ../sim/experiments/grasp_run.py ours anchor 40      # policy + scripted grasp, headless
 pixi run -e sim-policy python ../sim/experiments/scripted_pick.py fist sticky     # scripted pick and place, no policy
 ```
 
-Each file's docstring says what it measures and what it gave.
+Each file's docstring says what it measures and what it gave. `--show EP` opens a window (top and side views,
+sliders for the time and the cube's shift; `history_test.py` adds a switch real / still / sideways history). To watch a
+demo's start in the floating-hand sim:
+
+```bash
+uv run python packages/sim/episode_start.py --episode 40 --out packages/deploy/config/sim_ep40.yaml   # repo root
+cd packages/deploy && pixi run -e sim-policy hand --model aina --checkpoint ep200 --chunk anchor --grasp --start config/sim_ep40.yaml
+```
 
 ## What we did, step by step, and what we found
 
@@ -172,23 +188,86 @@ Each file's docstring says what it measures and what it gave.
 10. **Floating hand.** With perfect arm tracking and physical fingers (`hand`): ours best + anchor goes down, closes
     and settles ~20 cm from the cube; with the scripted grasp the hand closes ~5 cm above the cube (fingertips at
     z 0.08, cube top 0.04) and carries nothing. **So it is the policy, not the arm or its controller.**
+11. **Checkpoint scan, pick and place** (2026-12-04, `checkpoints.py all`, then `scan_pick.py`). Offline, every
+    saved epoch: the rollouts get closest to the cube at ours epochs 100-500 (7.7-8.8 cm median) and AINA 200 / 400
+    (8.7 / 11.3 cm); from epoch ~600-1000 on both drift (16-28 cm), while the held-out error keeps improving slightly
+    (ours 12.9 -> 11.9 cm). Then the shortlisted checkpoints on the **floating hand with the scripted grasp**, tray at
+    the real box's size, 7 scenes (the default start + the first frames of episodes 5, 8, 12, 20 and held-out 18, 45),
+    40 s each; cube **in the tray** (anchor / cross-fade):
+
+    | Checkpoint | Ours | AINA |
+    |---|---|---|
+    | ep100 | 0 / 0 | 0 / 0 |
+    | ep200 | 1 / 0 | **3 / 3** (episodes 5, 8, held-out 18) |
+    | ep300 | **2 / 2** (episode 8, held-out 45) | - |
+    | ep400 | 0 / 0 | 0 / 0 |
+    | ep500 | 2 / 0 | - |
+    | ep900 | 0 / 0 | - |
+    | best | 0 / 0 | 1 / 1 |
+
+    Every successful run lifted the cube and carried it into the tray. No checkpoint succeeds from the sim's default
+    start (the hand starts in front of the objects, never seen in the demos). Picking checkpoints by validation
+    loss chose some of the worst ones.
+12. **Diagnosis: what limits the models** (2026-12-04, before deciding what to retrain). Four tests, the first three
+    offline on the demos' own inputs (human hand, tracked points: the training distribution), the last in the sim:
+    - **Test 1, does the model read the cube?** (`cube_shift.py`) 1 s and 2 s before the human reaches the cube, the
+      cube's points are moved +-5 / +-10 cm in the input, nothing else. The predicted reach moves **~0.6x** the cube's
+      shift (ours 0.54-0.70, AINA 0.46-0.63; training and held-out alike): it reads the cube, but only partly. Moving
+      the whole scene (hand + objects) moves the plan 1.0x for both models: they already work anywhere on the table,
+      so hand-relative coordinates would add little. Moving only the tray moves AINA's reach 0.25-0.4x before any
+      grasp (ours <= 0.2): AINA partly confuses the two objects. Even with the cube in place the plan's fingertip
+      centre gets only ~4.5 cm from the cube's centre (human: ~1.8 cm).
+    - **Test 2, does it copy its own motion?** (`history_test.py`) Same moments, the hand's past 1 s replaced by a
+      still hand (the current frame x10) or by the same path turned 90 deg. Still: the plan barely changes (closest
+      4.3 -> 4.6 cm, it still moves 17-19 of the human's 21 cm in the first second). Sideways: the plan still starts
+      in the human's real direction (cosine 0.97-0.99) and not the fake one (-0.06-0.40). **The models plan from the
+      current pose and the objects, not from the history**; shortening the history would change little.
+    - **Test 3, memorised demos?** (`closed_loop.py`, `scan_pick.py --episodes all`) From every demo start: in the
+      MuJoCo floating-hand pick and place, held-out starts succeed about as often as training ones (AINA ep200
+      anchor 10/47 vs 1/5, ours ep300 7/47 vs 1/5), and even training starts fail ~80 %. Model only (perfect
+      execution, no physics), the more often it replans the worse, even on training starts: ours best reaches within
+      5 cm of the cube in 4 / 10 / 15 / 23 of 47 training starts replanning every 1 / 5 / 10 / 30 steps. **The split is
+      the start, not training vs held-out**: demos 2-28 start low (hand z 0.05-0.2 m) ~20 cm from the cube and reach it
+      in 0.8-2.6 s (inside the first 3 s plan); demos 29-53 start high (z 0.3-0.38 m) 30-44 cm away and reach in
+      2.3-9.4 s, several plans that start from the model's own imperfect positions. Episodes 30, 33, 34, 46-49 are a
+      second layout (cube far out at x 0.6-0.76 m, tray in front of it).
+    - **Near-start test** (`scan_pick.py --hand-start near|far`): same objects, only the hand's start replaced by
+      that of a near/low or far/high training demo with the most similar cube -> tray layout, moved with the cube.
+      Cube carried into the tray (stricter count: grasped and lifted > 3 cm first), floating hand, scripted grasp,
+      anchor:
+
+      | | Near layouts (27), own start | Near layouts, far start | Far layouts (25), own start | Far layouts, near start |
+      |---|---|---|---|---|
+      | AINA ep200 | 10 | 1 | 0 | 5 |
+      | ours ep300 | 6 | 0 | 1 | 4 |
+
+      With near starts everywhere: AINA 13/52 (held-out 2/5), ours 14/52 (2/5). **The start causes it**: the models
+      do the last ~20 cm, the grasp and the carry, not a long approach from high up. The second layout still fails
+      with a near start (too few demos of it). The sim's default start (palm z 0.30) is a far start.
+    - Also checked: AINA's official code (github.com/facebookresearch/AINA, commit 8ed2604) predicts the 30 future
+      fingertip positions as absolute points (normalised), MSE with reduction "sum" on the hand tokens only, all
+      steps weighted equally; no deltas, no grasp output. Our `aina_fit.py` copies that recipe.
 
 ## What we think should change in training
 
-In order of expected effect (discussion of 2026-12-04):
+In order of expected effect (re-ranked after item 12, 2026-12-04):
 
-1. **Hand-relative coordinates**: object points relative to the hand, outputs as shifts from the current hand. Today
-   everything is absolute in the robot base frame, and the model must learn "cube minus hand" from 54 demos: it gets
-   it wrong by a consistent 10-20 cm.
-2. **Less hand history** (t_in 1-3 instead of 10) and noise on it during training: the model copies its own recent
-   motion (2.7 cm error at 0.1 s, 12 cm at 3 s), slides past the cube and settles.
-3. **Cube / tray labels and a fixed point split** (e.g. 200 + 300): today the 500 points are an anonymous set,
-   randomly split per episode.
-4. **Augmentation**: shift the whole scene (hand + objects) randomly during training.
-5. **Choose checkpoints by closed-loop success** (the floating-hand sim), not by validation loss.
-6. **More, more varied demos** (100+): a grid of cube/tray positions, hand starts the robot can reach (behind the
-   objects, from the robot's side).
-7. **Retarget to the ORCA's size** before training (grasp precision, once the reach works).
+0. **Without retraining, at the robot**: start the hand low (~10-15 cm above the table) and ~20 cm from the cube,
+   like demos 2-28, and use ours ep300 / AINA ep200.
+1. **More, more varied demos** (100+): long approaches from high and far starts, each object layout recorded many
+   times (the second layout has 7 demos), a grid of cube/tray positions, starts the robot can reach. Demos that
+   recover from imperfect positions (DAgger-style) would fix the chaining of plans.
+2. **Choose checkpoints by closed-loop success**: `scan_pick.py --episodes all` (the floating hand, all 52 layouts),
+   not validation loss.
+3. **Weight the loss** toward the frames near the cube (precision: plans end ~4.5 cm off) and toward the first
+   steps (only 5-15 of the 30 are executed). Optionally a grasp-phase output.
+4. **Augmentation that moves the cube relative to the tray and the hand** (the cube is followed only ~0.6x).
+5. **Cube / tray labels and a fixed point split** (e.g. 200 + 300), mainly for AINA (it moves its reach with the
+   tray).
+6. **Retarget to the ORCA's size** before training (grasp precision, once the reach works).
+7. Tested and **not** expected to help much: hand-relative coordinates (the models already follow a whole-scene
+   shift 1:1) and less hand history (a still or turned history barely changes the plans). Relative outputs (shifts
+   from the current hand) would remove the replan jumps, which anchoring already does at runtime.
 8. Check whether the cube's tracked points follow the hand during the grasp in the demos (they may be lost under the
    hand and forward-filled).
 
@@ -203,9 +282,9 @@ In order of expected effect (discussion of 2026-12-04):
 | `packages/common/imitate_common/contract.py` | `POLICY_CHUNK` |
 | `packages/sim/sim/robot.py` | `arm_ik_natural`; sticky grasp (`sim.sticky_grasp`); floating mode (mocap flange) |
 | `packages/sim/sim/model.py` | Bigger table; `floating` (no Panda, the hand on a mocap body) |
-| `packages/sim/ghost.py` (new) | Ghost and floating-hand tools with their window |
+| `packages/sim/ghost.py` (new) | Ghost and floating-hand tools with their window; `--start FILE` (a demo's start) |
 | `packages/sim/episode_start.py` (new) | A demo episode's first frame as the sim's start |
-| `packages/sim/experiments/` (new) | `checkpoints.py`, `grasp_run.py`, `scripted_pick.py` |
+| `packages/sim/experiments/` (new) | `checkpoints.py` (all epochs offline), `scan_pick.py` (floating-hand pick and place per checkpoint; `--episodes all`, `--hand-start`, `--chunk whole`), `cube_shift.py`, `history_test.py`, `closed_loop.py` (diagnosis tests 1-3), `grasp_run.py`, `scripted_pick.py` |
 | `packages/deploy/config/sim_ours.yaml`, `sim_aina.yaml`, `sim_chunk_{anchor,crossfade,long}.yaml`, `sim_grasp.yaml`, `sim_episode.yaml` (new); `sim.yaml` | Model + chunk defaults, chunk presets, scripted grasp, demo start; default start pose and objects |
 | `packages/deploy/deploy/config.py` | Several override files; `$IMITATE_POLICY_CHECKPOINT` + `checkpoint_path` (short names) |
 | `packages/deploy/launch/robot.launch.py`, `deploy/components.py` | `controls:=`, `chunk:=`, `grasp:=`, `checkpoint:=` |
@@ -291,7 +370,11 @@ fingers +x); pitch + = fingertips down; `palm_rpy` is its inverse.
 - The arm, its controller and the safety filter are not what blocks the task (also shown by the floating hand).
 - Re-predicting every tick drifts; longer plans help offline; anchoring / cross-fade remove the replan jumps; none
   produced a pick and place.
-- Lower validation error did not mean better closed-loop behaviour (checkpoints).
+- Lower validation error did not mean better closed-loop behaviour. Best closed-loop checkpoints so far: AINA ep200,
+  ours ep300.
+- The hand's start decides success (item 12): near/low starts 13-14/52 pick and place on the floating hand, far/high
+  starts ~0, on training layouts too. The models read the cube (~0.6x), are translation-equivariant (1.0x), barely
+  use the motion history, and degrade the more often they replan.
 - The sim's physical grasp cannot lift the cube; use the sticky grasp to test the policy's logic.
 - The sim tray (24 x 18 x 7 cm) is smaller than the real box (tracked points span ~34 x 31 x 11 cm).
 
@@ -300,8 +383,10 @@ fingers +x); pitch + = fingertips down; `palm_rpy` is its inverse.
 1. Retraining (on `imitation_learning_force`), per "What we think should change in training". Whatever changes in the
    model's inputs must be mirrored in `PalmTrackPolicy` / `PolicyCore` (frames, history length, point selection and
    labels) and in the dataset's point layout (`vision.n_points`).
-2. Use `experiments/grasp_run.py` and `ghost.py --hand` as the closed-loop benchmark for new checkpoints (several
-   starts and layouts, not only the default start).
+2. Use `experiments/scan_pick.py --episodes all` (and `ghost.py --hand --start ...` to watch) as the closed-loop
+   benchmark for new checkpoints, reported by near/low vs far/high starts; save checkpoints often in training
+   (every 100 epochs worked) and select with it. Rerun `cube_shift.py` / `history_test.py` on new models.
+4. A near/low default start for the sim (`sim.palm_start` in `config/sim.yaml` is a far/high start today).
 3. Optional sim work: tray at the real box's size; a physical grasp that can lift the cube.
 
 Keep the models, `point_track.py` and `station.yaml` unchanged unless asked; put sim-only settings in `config/sim_*.yaml`.

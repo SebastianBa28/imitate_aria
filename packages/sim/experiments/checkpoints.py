@@ -3,9 +3,9 @@ held-out episodes) and closed-loop rollouts with perfect execution (14 demo star
 the closest the fingertips get to the cube).
 
     uv run python packages/sim/experiments/checkpoints.py ours ep100 ep200 best      # from the repo root
-    uv run python packages/sim/experiments/checkpoints.py aina ep100 ep200 best
+    uv run python packages/sim/experiments/checkpoints.py aina all        # ep0 ... ep1900, best, last
 
-Names are packages/policy/policies/<policy|aina>_<name>.pt. 2026-12-04: ours ep100 / ep200 / best = 12.9 / 12.7 /
+Names as for checkpoint:= (deploy/config.py checkpoint_path). 2026-12-04: ours ep100 / ep200 / best = 12.9 / 12.7 /
 11.9 cm held-out, but 8.8 / 11.5 / 16.2 cm closest in rollouts; AINA 13.5 / 13.3 / 12.7 cm, rollouts 12.9 / 8.7 /
 24.4 cm: the later checkpoints fit the demos better and drift more on their own.
 """
@@ -23,7 +23,7 @@ os.environ["IMITATE_DEPLOY_OVERRIDES"] = f"config/sim.yaml:config/sim_{which}.ya
 conf = cfg.load(); mc = conf["policy"]["model"]
 eps = load_dataset(run_sim.dataset_root(None))
 HELD = [18, 19, 40, 45, 52]; ROLL = [4, 8, 12, 16, 20, 24, 30, 36, 44, 18, 19, 40, 45, 52]
-pre = "policy" if which == "ours" else "aina"
+names = [f"ep{e}" for e in range(0, 2000, 100)] + ["best", "last"] if sys.argv[2:] == ["all"] else sys.argv[2:]
 def fill(o):
     """Lost points keep their last (else first) tracked position, as the live runner forward-fills."""
     o = o.copy()
@@ -35,8 +35,8 @@ def fill(o):
 def points(o, rng):
     good = np.nonzero(np.isfinite(o).all(2).all(0))[0]
     return rng.choice(good, 500, replace=len(good) < 500)
-for name in sys.argv[2:]:
-    core = PolicyCore(mc, cfg.resolve(f"../policy/policies/{pre}_{name}.pt"), None)
+for name in names:
+    core = PolicyCore(mc, cfg.resolve(cfg.checkpoint_path(name, conf)), None)
     rng = np.random.default_rng(0); errs, step1 = [], []
     for e in HELD:
         s, o = eps[e]["state"], fill(eps[e]["obj"]); sl = points(o, rng); T = len(s)

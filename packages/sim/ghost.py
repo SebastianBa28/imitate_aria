@@ -13,6 +13,7 @@ moves the palm only and the fingers close on the cube (palm_track.py scripted_gr
     pixi run -e sim-policy ghost                 # our model
     pixi run -e sim-policy ghost --model aina --chunk long --run    # preset: blend (default), anchor, crossfade, long
     pixi run -e sim-policy ghost --steps 10 --anchor 5 --crossfade 3 --slowdown 2   # any combination
+    pixi run -e sim-policy hand --start config/sim_ep45.yaml    # a demo's start (episode_start.py --episode 45 --out ...)
 
 Each tick (10 Hz, `speed` x real time) the runner (deploy/policies/palm_track.py:PalmTrackPolicy, the one the robot
 uses) gets the ghost's 8 keypoints as the measured hand and the objects' ground-truth points, and its target becomes
@@ -55,11 +56,12 @@ def main():
     ap.add_argument("--hand", action="store_true", help="a physical floating hand instead of the ghost keypoints")
     ap.add_argument("--grasp", action="store_true", help="--hand: start with the scripted grasp on")
     ap.add_argument("--checkpoint", help="a path, or ep100 / ep200 / best / last (default: the config's, best)")
+    ap.add_argument("--start", help="a start file over config/sim.yaml, e.g. config/sim_episode.yaml (episode_start.py)")
     a = ap.parse_args()
 
     os.chdir(DEPLOY)
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    os.environ["IMITATE_DEPLOY_OVERRIDES"] = f"config/sim.yaml:config/sim_{a.model}.yaml"
+    os.environ["IMITATE_DEPLOY_OVERRIDES"] = f"config/sim.yaml:config/sim_{a.model}.yaml" + (f":{a.start}" if a.start else "")
     if a.checkpoint:
         os.environ["IMITATE_POLICY_CHECKPOINT"] = a.checkpoint
     import mujoco
@@ -70,8 +72,9 @@ def main():
     from deploy.policies.base import Observation
     from deploy.policies.palm_track import PalmTrackPolicy
     from deploy.policies.sliders import OPEN
-    from deploy.sim_controls import palm_rotation
+    from deploy.sim_controls import palm_rotation, palm_rpy
     from imitate_common import hand
+    from imitate_common.transforms import quat_to_matrix
     from imitate_common.hand_points import PalmTriangleHand, orca_keypoints, transform_points
     from sim.model import DEFAULTS, VISUAL_GROUP
     from sim.robot import SimStation
@@ -134,7 +137,8 @@ def main():
     # shared with the window (its own process: Tk next to the MuJoCo viewer segfaults X11)
     ctx = mp.get_context("spawn")
     objs0 = [[float(o["xy"][0]), float(o["xy"][1]), float(o.get("yaw", 0))] for o in sc["objects"]]
-    palm0 = [*sc["palm_start"], *sc.get("palm_start_rpy", [0.0, 0.0, 0.0])]
+    palm0 = [*sc["palm_start"], *(palm_rpy(quat_to_matrix(sc["palm_start_quat"])) if sc.get("palm_start_quat")
+                                  else sc.get("palm_start_rpy", [0.0, 0.0, 0.0]))]
     sh = {"objs": ctx.Array("d", sum(objs0, [])), "palm": ctx.Array("d", palm0),
           "chunk": ctx.Array("d", chunk0), "speed": ctx.Value("d", 1.0),
           "cmd": ctx.Array("i", [1, 1] if a.run else [0, 0]), "status": ctx.Array("d", N_STATUS),
