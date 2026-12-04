@@ -81,3 +81,31 @@ video, `observation.state` (right-hand 5 fingertips), `observation.object_points
 the next frame) and `*_valid` flags (missing values are 0, never filled), all in each recording's VIO world
 frame. Which object each point belongs to is in `meta/objects.json`. The overlay and depth videos are uploaded too, as
 `debug.overlay` and `debug.depth` (for viewing only, not policy inputs).
+
+## Contact head and grip force
+
+`packages/policy/aina_fit.py` also trains a contact head (`CONTACT = True`): for each fingertip and each of the 30
+future steps, the probability of contact. At deployment the contact becomes a joint offset that squeezes the cube.
+
+```bash
+uv run python packages/data/contact.py --plot labels.png      # labels of every demo. LOOK AT THESE FIRST
+uv run python packages/policy/aina_fit.py                     # val/contact_* in wandb
+```
+
+The labels come from "cube moves with the palm + hand closed", not from fingertip distance: in the Dec 1 dataset the
+tracked hand is ~5 cm off the tracked cube while carrying. The grasp timing is good (47 of 54 episodes; the other 7
+are masked out), but which finger touches is not visible in the data: almost every grasp is labelled "all fingers".
+
+The ORCA steps need [orca_core](https://github.com/orcahand/orca_core): `uv pip install -e path/to/orca_core`, or
+`ORCA_CORE=path/to/orca_core`.
+
+```bash
+uv run python packages/deploy/orca_kin.py calibrate --free-motion free.npz   # scale per finger (tips (T,8,3))
+uv run python packages/deploy/orca_kin.py check               # can ORCA reach the demos?
+# then MAP_ORCA = True in packages/policy/dataset.py to train on the points ORCA reaches
+uv run python packages/deploy/control.py identify forces.npz  # joint stiffness from load cell data
+uv run --with pytest pytest packages/deploy/test_deploy.py    # no robot needed
+```
+
+`packages/deploy/control.py` is the control loop (`Deployer`). You connect your arm, hand and camera drivers and fill
+in what must be measured in `Config`: cube mass, friction, joint stiffness, flange to ORCA mount.

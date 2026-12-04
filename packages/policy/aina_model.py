@@ -7,7 +7,8 @@ Copied word for word, only glued into one file:
   aina/learning/networks/policy_head.py       DeterministicHead
   aina/learning/vector_neurons/vn_pp_learner.py  _init_models + forward  -> AinaPolicy at the bottom
 
-Only changes (marked CHANGED): a position code option "hand8" for our 8 hand points (AINA: 5 fingertips),
+Only changes (marked CHANGED): an optional contact head (AinaPolicy(contact=True), 30 logits per fingertip),
+a position code option "hand8" for our 8 hand points (AINA: 5 fingertips),
 and `utils` below, which only the unused predict_distribution=True branches of DeterministicHead need.
 AINA is CC-BY-NC licensed (Meta Platforms, Inc. and affiliates); nanoGPT part MIT (Andrej Karpathy).
 """
@@ -454,8 +455,11 @@ NUM_OBJECT_POINTS = 500  # dataset.num_object_points
 N_HAND = 8              # task.action_dim / 3 (AINA: 15 / 3 = 5 fingertips)
 
 
+N_TIPS = 5              # CHANGED (imitate_aria): the first 5 hand tokens are the fingertips
+
+
 class AinaPolicy(nn.Module):
-    def __init__(self):
+    def __init__(self, contact=False):
         super().__init__()
         self.encoder = VNMLP(
             in_channels=OBS_HORIZON,
@@ -488,7 +492,14 @@ class AinaPolicy(nn.Module):
             predict_distribution=False,         # learner.predict_distribution
         )
 
-    def forward(self, input_data, stddev=None, target=None):
+        # CHANGED (imitate_aria): contact logits for every future step, from the fingertip tokens
+        self.contact_head = None
+        if contact:
+            self.contact_head = DeterministicHead(
+                input_size=512, output_size=PRED_HORIZON, hidden_size=256, num_layers=2, predict_distribution=False)
+
+    def forward(self, input_data, stddev=None, target=None, return_contact=False):
+        """return_contact: -> (pred_action, contact logits (B, 30, 5))   CHANGED (imitate_aria)"""
 
         # Project each point to a "token"
         # input_data: B, obs_horizon, num_total_points, 3
@@ -520,10 +531,14 @@ class AinaPolicy(nn.Module):
             },  # NOTE: This action_seq is only used for the diffusion head
         )
 
+        if return_contact:
+            first = features.shape[1] - N_HAND
+            return pred_action, self.contact_head(features[:, first:first + N_TIPS]).permute(0, 2, 1)
         return pred_action
 
-    def predict_action(self, input_data):
+    def predict_action(self, input_data, return_contact=False):
         """From PointPolicy.predict_action: (B, 10, 500 + 8, 3) -> future hand points (B, 30, 8, 3)."""
-        pred_action = self.forward(input_data, stddev=None)
-        future_hand_points = pred_action[:, -N_HAND:, :].view(-1, N_HAND, PRED_HORIZON, 3)
-        return future_hand_points.permute(0, 2, 1, 3)
+        out = self.forward(input_data, stddev=None, return_contact=return_contact)
+        pred_action, logits = out if return_contact else (out, None)
+        future_hand_points = pred_action[:, -N_HAND:, :].reshape(-1, N_HAND, PRED_HORIZON, 3).permute(0, 2, 1, 3)
+        return (future_hand_points, logits) if return_contact else future_hand_points

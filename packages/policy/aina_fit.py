@@ -17,6 +17,9 @@ What is ours, on purpose:
     so the two runs can be compared (AINA's default config tests on its training folders)
   - validation without augmentation or noise (AINA's test set gets both), reported in cm like train.py
   - stats from the training episodes only (AINA: all folders)
+  - contact head (CONTACT): 5 logits per future step, BCE against the labels of packages/data/contact.py next to
+    the trajectory loss. Untrusted frames are masked out. The class weight is undone in the saved probability
+    (checkpoint "contact_bias"), so 0.5 at deployment means 50%, not 50% of the reweighted classes
   - the target's rotation centre uses the objects at the last input frame + the hand at the first target
     frame (AINA: the objects at the first target frame, which we don't load; 0.1 s apart)
 """
@@ -25,11 +28,12 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import wandb
 
 from aina_model import AinaPolicy
 from dataset import VAL, load_aligned, make_samples, split
-from metrics import Context
+from metrics import Context, contact_metrics
 
 OUT = Path(__file__).parent / "policies"
 EPOCHS = 2000          # paper value (AINA's cfgs/train.yaml says 1001)
@@ -41,6 +45,9 @@ WEIGHT_DECAY = 1e-4    # optimizer.weight_decay
 TEST_EVERY = 10        # workspace.py: test_epoch every 10 epochs
 METRICS_EVERY = 10     # validation metrics (metrics.py) to wandb as val/..., same as train.py
 SEED = 5               # seed
+CONTACT = True         # False: AINA's network and loss only, as before
+CONTACT_WEIGHT = 1.0   # of the summed BCE, next to the summed MSE. Watch train_contact_share in wandb: ~0.1-0.3
+MAX_POS_WEIGHT = 5.0   # class weight = no-contact / contact frames, at most this
 device = "cuda" if torch.cuda.is_available() else "cpu"
 torch.set_float32_matmul_precision("high")   # TF32, as in train.py
 
@@ -107,22 +114,36 @@ def hand_target(out, n_hand):
     return out[:, :, -n_hand:].permute(0, 2, 1, 3).reshape(B, n_hand, -1)
 
 
+def contact_loss(logits, label, ok, pos_weight):
+    """Summed BCE over the trusted steps. logits, label (B,30,5), ok (B,30), pos_weight (5,)."""
+    bce = F.binary_cross_entropy_with_logits(logits, label, pos_weight=pos_weight, reduction="none")
+    return (bce * ok[..., None]).sum()
+
+
 def main():
     torch.manual_seed(SEED)
     np.random.seed(SEED)
-    episodes = load_aligned()
-    tips, obj, target, ep, t = make_samples(episodes, return_t=True)
+    episodes = load_aligned(contact=CONTACT)
+    tips, obj, target, ep, t, *labels = make_samples(episodes, return_t=True, return_contact=CONTACT)
     tr, va = split(ep)     # VAL and FIRST_TRAIN live in dataset.py, same as train.py
     tr_x, tr_o, tr_y = to_torch(tips[tr], obj[tr], target[tr])
     va_x, va_o, va_y = to_torch(tips[va], obj[va], target[va])
     n, n_hand = len(tr_x), tips.shape[2]
     print(f"device {device}, train {n}, val {len(va_x)}")
+    pos_weight = bias = None
+    if CONTACT:
+        (tr_c, tr_ok), (va_c, va_ok) = (to_torch(*(a[m] for a in labels)) for m in (tr, va))
+        share = (tr_c * tr_ok[..., None]).sum((0, 1)) / tr_ok.sum()       # contact share per finger
+        pos_weight = ((1 - share) / share).clamp(1, MAX_POS_WEIGHT)
+        bias = pos_weight.log()                                           # undoes the class weight in the logit
+        print(f"contact: share per finger {share.tolist()}, class weight {pos_weight.tolist()}, "
+              f"trusted steps {100 * tr_ok.mean():.0f}%")
 
     mean, std = to_torch(*compute_stats(episodes, sorted(set(ep[tr]))))
     print(f"mean {mean.tolist()}  std {std.tolist()}")
     ctx = Context(episodes, tips, obj, target, ep, t, va, tr)
 
-    model = AinaPolicy().to(device)
+    model = AinaPolicy(contact=CONTACT).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
     best, start = float("inf"), time.time()
 
@@ -130,41 +151,59 @@ def main():
                config={"arch": "aina", "epochs": EPOCHS, "batch": BATCH, "lr": LR,
                        "weight_decay": WEIGHT_DECAY, "val": sorted(VAL), "seed": SEED,
                        "train_samples": n, "val_samples": len(va_x),
-                       "normalize": True, "augment": "aina_code"})
+                       "normalize": True, "augment": "aina_code", "contact": CONTACT, "contact_weight": CONTACT_WEIGHT})
 
     def save(name):
-        torch.save({"model": model.state_dict(), "mean": mean.cpu(), "std": std.cpu()}, OUT / name)
+        ck = {"model": model.state_dict(), "mean": mean.cpu(), "std": std.cpu()}
+        if CONTACT:
+            ck["contact_bias"] = bias.cpu()
+        torch.save(ck, OUT / name)
 
     for epoch in range(EPOCHS):
         model.train()
         order = torch.randperm(n, device=device)
-        total, sq = torch.zeros((), device=device), torch.zeros((), device=device)
+        total, sq, bce = (torch.zeros((), device=device) for _ in range(3))
         for k in range(0, n, BATCH):
             idx = order[k:k + BATCH]
             inp, out = make_batch(tr_x[idx], tr_o[idx], tr_y[idx], mean, std, train=True)
-            pred = model(inp)[:, -n_hand:]                     # hand tokens, (B, n_hand, 90)
+            pred, logits = model(inp, return_contact=True) if CONTACT else (model(inp), None)
+            pred = pred[:, -n_hand:]                           # hand tokens, (B, n_hand, 90)
             loss = ((pred - hand_target(out, n_hand)) ** 2).sum()   # MSELoss(reduction="sum") with the mask
+            total += loss.detach()
+            if CONTACT:
+                c_loss = contact_loss(logits, tr_c[idx], tr_ok[idx], pos_weight)
+                bce += c_loss.detach()
+                loss = loss + CONTACT_WEIGHT * c_loss
             opt.zero_grad()
             loss.backward()
             opt.step()
-            total += loss.detach()
             sq += (((pred.detach() - hand_target(out, n_hand)).reshape(-1, 3) * std) ** 2).sum()  # metres^2
         train_cm = 100 * np.sqrt(sq.item() / (n * n_hand * 30 * 3))
-        log = {"train_cm": train_cm, "train_loss": total.item() / -(-n // BATCH)}
+        log = {"train_cm": train_cm, "train_loss": total.item() / -(-n // BATCH)}   # trajectory part only
+        if CONTACT:
+            log["train_contact_bce"] = bce.item() / (5 * tr_ok.sum().item())
+            log["train_contact_share"] = (CONTACT_WEIGHT * bce / (total + CONTACT_WEIGHT * bce)).item()  # of the loss
 
         if epoch % TEST_EVERY == 0:
             model.eval()
             with torch.no_grad():
-                preds = []
+                preds, probs = [], []
                 for k in range(0, len(va_x), 64):
                     inp, _ = make_batch(va_x[k:k + 64], va_o[k:k + 64], va_y[k:k + 64], mean, std, train=False)
-                    preds.append(model.predict_action(inp) * std + mean)   # back to metres, (b,30,8,3)
+                    y, logits = model.predict_action(inp, return_contact=True) if CONTACT \
+                        else (model.predict_action(inp), None)
+                    preds.append(y * std + mean)   # back to metres, (b,30,8,3)
+                    if CONTACT:
+                        probs.append(torch.sigmoid(logits - bias))
                 pred = torch.cat(preds)
                 val = ((pred - va_y) ** 2).mean().item()
             if val < best:
                 best = val
                 save("aina_best.pt")
             log.update({"val_cm": 100 * np.sqrt(val), "best_val_cm": 100 * np.sqrt(best)})
+            if CONTACT:
+                cm = contact_metrics(torch.cat(probs).cpu().numpy(), va_c.cpu().numpy(), va_ok.cpu().numpy() > 0.5)
+                log.update({f"val/{k}": v for k, v in cm.items()})
             if epoch % METRICS_EVERY == 0:
                 log.update({f"val/{k}": v for k, v in ctx.evaluate(pred.cpu().numpy()).items()})
             print(f"epoch {epoch:4d}  train {train_cm:6.2f} cm  val {100 * np.sqrt(val):6.2f} cm  "

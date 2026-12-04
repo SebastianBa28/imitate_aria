@@ -155,17 +155,48 @@ class Context:
         return m
 
 
-def load_predictor(path, arch="ours", stats=None):
-    """-> function (tips, obj) numpy metres -> (n,30,8,3) numpy metres.
+def contact_metrics(prob, label, ok, threshold=0.5):
+    """prob, label (n,30,5), ok (n,30) trusted steps. Precision/recall/F1 over all fingers, and the onset error:
+    in windows where contact starts, |predicted - real first contact step| of the thumb in seconds."""
+    m = {}
+    p, y = prob[ok], label[ok] > 0.5
+
+    def scores(hit):
+        tp = (hit & y).sum()
+        prec, rec = tp / max(hit.sum(), 1), tp / max(y.sum(), 1)
+        return prec, rec, 2 * prec * rec / max(prec + rec, 1e-9)
+
+    m["contact_precision"], m["contact_recall"], m["contact_f1"] = scores(p > threshold)
+    grid = np.arange(0.1, 0.95, 0.05)
+    f1 = [scores(p > g)[2] for g in grid]
+    m["contact_best_f1"], m["contact_best_threshold"] = max(f1), grid[int(np.argmax(f1))]
+    m["contact_f1_always_on"] = scores(np.ones_like(y))[2]               # baseline
+    y0, p0 = label[..., THUMB] > 0.5, prob[..., THUMB] > threshold
+    start = ok.all(1) & ~y0[:, 0] & y0.any(1)                             # contact begins inside the window
+    found = start & p0.any(1)
+    m["contact_onset_found"] = found.sum() / max(start.sum(), 1)
+    m["contact_onset_err_s"] = (np.abs(p0[found].argmax(1) - y0[found].argmax(1)).mean() / 10
+                                if found.any() else np.nan)
+    return m
+
+
+def load_predictor(path, arch="ours", stats=None, contact=False):
+    """contact (aina checkpoints with a contact head only): the function returns (points, probabilities (n,30,5)).
+    -> function (tips, obj) numpy metres -> (n,30,8,3) numpy metres.
     arch "ours": model.Policy state_dict, stats = path of stats.pt or None (no normalization).
     arch "aina": a checkpoint from aina_fit.py (weights + mean/std inside)."""
     if arch == "aina":
         from aina_model import AinaPolicy
         ck = torch.load(path, map_location="cpu")
-        model = AinaPolicy()
+        has_contact = "contact_bias" in ck            # older checkpoints have no contact head
+        if contact and not has_contact:
+            raise ValueError(f"{path} has no contact head")
+        model = AinaPolicy(contact=has_contact)
         model.load_state_dict(ck["model"])
         mean, std = ck["mean"], ck["std"]
     else:
+        if contact:
+            raise ValueError("only the aina network has a contact head")
         from model import Policy
         model = Policy()
         model.load_state_dict(torch.load(path, map_location="cpu"))
@@ -177,16 +208,19 @@ def load_predictor(path, arch="ours", stats=None):
     model.eval()
 
     def predict(tips, obj, chunk=64):
-        out = []
+        out, prob = [], []
         with torch.no_grad():
             for k in range(0, len(tips), chunk):
                 x = (torch.from_numpy(tips[k:k + chunk]).float() - mean) / std
                 o = (torch.from_numpy(obj[k:k + chunk]).float() - mean) / std
-                if arch == "aina":
+                if contact:
+                    y, logits = model.predict_action(torch.cat([o, x], dim=2), return_contact=True)
+                    prob.append(torch.sigmoid(logits - ck["contact_bias"]).numpy())
+                elif arch == "aina":
                     y = model.predict_action(torch.cat([o, x], dim=2))   # objects first, hand last
                 else:
                     y = model(x, o)
                 out.append((y * std + mean).numpy())
-        return np.concatenate(out)
+        return (np.concatenate(out), np.concatenate(prob)) if contact else np.concatenate(out)
 
     return predict

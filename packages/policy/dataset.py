@@ -6,7 +6,8 @@ import numpy as np
 sys.path.append(str(Path(__file__).resolve().parents[1] / "data"))
 
 from align import ANCHOR, align_episode
-from load_dataset import clean, load_table, prepare_arrays, split_episodes
+from contact import label_episode
+from load_dataset import CUBE, clean, first_stable, load_table, prepare_arrays, split_episodes
 
 T_IN, T_OUT, N_POINTS = 10, 30, 500
 
@@ -14,6 +15,7 @@ T_IN, T_OUT, N_POINTS = 10, 30, 500
 ALIGN = False          # False: the dataset is already in the robot frame (REVISION in load_dataset.py)
 VAL = {18, 19, 40, 45, 52}   # held out: nov27_23, nov27_24, nov30_12, nov30_17, nov30_24 (~10% of frames)
 FIRST_TRAIN = 2        # episodes 0 and 1 are the recovery ("drop") demos: not trained on
+MAP_ORCA = False       # True: train on the points the ORCA hand reaches for the demos (packages/deploy/orca_kin.py)
 BELOW_TABLE = -0.03    # m: an episode is cut where a hand point first goes this far below the table
 
 
@@ -23,11 +25,27 @@ def cut_below_table(e: dict) -> dict:
     return {k: v[:low[0]] for k, v in e.items()} if len(low) else e
 
 
-def load_aligned() -> dict:
-    raw = clean(split_episodes(*prepare_arrays(load_table())))
+def load_aligned(contact: bool = False) -> dict:
+    """contact=True (~40 s): also "contact" (T,5) soft labels and "contact_valid" (T,), see contact.py."""
+    contact = contact or MAP_ORCA                # the mapping keeps contact fingers in place
+    table = split_episodes(*prepare_arrays(load_table()))
+    raw = clean(table)
     if not ALIGN:
-        return {i: cut_below_table(e) for i, e in raw.items()}
-    return {i: align_episode(e, raw[ANCHOR]) for i, e in raw.items()}
+        out = raw
+    else:
+        out = {i: align_episode(e, raw[ANCHOR]) for i, e in raw.items()}
+    if contact:                                  # before cutting: the labels look at what happens next
+        for i, e in raw.items():
+            cube = table[i]["obj"][first_stable(table[i]["obj"]):][:, CUBE]   # not forward-filled
+            out[i]["contact"], out[i]["contact_valid"] = label_episode(e["tips"], cube)
+    if not ALIGN:
+        out = {i: cut_below_table(e) for i, e in out.items()}
+    if MAP_ORCA:
+        sys.path.append(str(Path(__file__).resolve().parents[1] / "deploy"))
+        from orca_kin import OrcaKin, map_episode
+        kin = OrcaKin()
+        out = {i: map_episode(e, kin) for i, e in out.items()}
+    return out
 
 
 def split(ep: np.ndarray):
@@ -51,8 +69,11 @@ def pick_points(obj: np.ndarray, rng) -> np.ndarray:
     return rng.choice(numbers, N_POINTS, replace=len(numbers) < N_POINTS)
 
 
-def make_samples(episodes: dict, return_t: bool = False):
+def make_samples(episodes: dict, return_t: bool = False, return_contact: bool = False):
+    """return_contact (needs load_aligned(contact=True)): also the future contact labels (n,30,5) and
+    the mask of trusted ones (n,30)."""
     tips_in, obj_in, target, ep_ids = [], [], [], []
+    contact, contact_ok = [], []
     times = []                              # frame t of each sample (only returned with return_t=True)
     rng = np.random.default_rng(0)          # fixed seed: same choice every run
     for i, e in episodes.items():
@@ -70,8 +91,12 @@ def make_samples(episodes: dict, return_t: bool = False):
             target.append(y)
             ep_ids.append(i)
             times.append(t)
+            if return_contact:
+                contact.append(e["contact"][future])             # (30,5)
+                contact_ok.append(e["contact_valid"][future])    # (30,)
 
     out = (tips_in, obj_in, target, ep_ids) + ((times,) if return_t else ())
+    out += (contact, contact_ok) if return_contact else ()
     return tuple(np.stack(a) for a in out)
 
 

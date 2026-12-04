@@ -5,17 +5,19 @@ import numpy as np
 from matplotlib.animation import FuncAnimation
 
 from dataset import VAL, load_aligned, make_samples, split
-from metrics import HORIZONS, PHASES, Context, load_predictor, opening, tip_centre
+from metrics import HORIZONS, PHASES, Context, contact_metrics, load_predictor, opening, tip_centre
 
 OUT = Path(__file__).parent / "policies"
 # name -> (file in policies/, "ours" or "aina", stats file or None). ours: stats only if trained with NORMALIZE
 MODELS = {
     "ours": ("policy_best.pt", "ours", None),
     # "aina": ("aina_best.pt", "aina", None),           # aina checkpoints carry their own mean/std
+    # "aina contact": ("aina_best.pt", "aina", None),   # with a contact head: add its name to CONTACT_MODELS
     # policies/testing/ were trained on the old Aria-frame data: not comparable on the robot-frame data
 }
 VAL = sorted(VAL)            # episodes never trained on (set in dataset.py)
 EP = 18                      # the one to plot over time and animate
+CONTACT_MODELS = []          # names from MODELS whose checkpoint has a contact head: prints the contact table
 ANIMATE = True               # 3D animation of the first model in MODELS
 N_HAND = 8
 
@@ -56,6 +58,15 @@ for title, keys in GROUPS:
 for name, p in preds.items():
     per_ep = {e: 100 * np.sqrt(((p[ctx.ep == e] - ctx.true[ctx.ep == e]) ** 2).mean()) for e in VAL}
     print(f"\n{name}: rmse per episode", {e: round(float(v), 2) for e, v in per_ep.items()})
+
+if CONTACT_MODELS:
+    *_, lab, lab_ok = make_samples(load_aligned(contact=True), return_contact=True)   # same samples, same order
+    for name in CONTACT_MODELS:
+        f, arch, _ = MODELS[name]
+        _, prob = load_predictor(OUT / f, arch, contact=True)(tips[va], obj[va])
+        print(f"\n-- contact, {name}")
+        for k, v in contact_metrics(prob, lab[va], lab_ok[va]).items():
+            print(f"{k:24}{v:14.2f}")
 
 # ---- plots ----
 fig, axs = plt.subplots(2, 2, figsize=(13, 9))
