@@ -190,8 +190,11 @@ class SimStation:
         self.spec, self.info = sim_model.build(conf, sim_conf)
         self.m = self.spec.compile()
         self.d = mujoco.MjData(self.m)
-        self.arm = CartesianImpedance(self.m, self.d, gains=gains)
-        self.arm_joints = JointImpedance(self.m, self.d)
+        # floating (sim.floating / sim_conf "floating"): no arm, the flange is a mocap body set by command_arm
+        self.floating = bool(self.info["sim_conf"]["floating"])
+        self.mocap = self.m.body("right_link8").mocapid[0] if self.floating else -1
+        self.arm = None if self.floating else CartesianImpedance(self.m, self.d, gains=gains)
+        self.arm_joints = None if self.floating else JointImpedance(self.m, self.d)
         # reflexes like libfranka's: self-collision, contact force, joint position / velocity limits (Panda datasheet).
         # Off by default: the sim reports contacts and unreachable poses instead of stopping (sim_node logs them)
         self.reflexes = False
@@ -205,6 +208,15 @@ class SimStation:
         self.tip_sites = [self.m.site(f"{f}_tip").id for f in ("thumb", "index", "middle", "ring", "pinky")]
         n_points = n_points or (self.conf.get("vision") or {}).get("n_points", [250, 450])
         self._sample_object_points(n_points, seed)
+        # sticky grasp (sim.sticky_grasp): off = physical grasping only (which does not lift the cube in this sim yet)
+        sg = (self.conf.get("sim") or {}).get("sticky_grasp") or {}
+        self.sticky = bool(sg.get("enabled", False))
+        self.sticky_radius = float(sg.get("radius_m", 0.06))
+        self.sticky_close, self.sticky_open = (float(np.deg2rad(sg.get(k, v))) for k, v in (("close_deg", 45.0),
+                                                                                               ("open_deg", 20.0)))
+        self._flex = np.array([hand.JOINT_NAMES.index(f"{f}_{j}") for f in ("index", "middle", "ring", "pinky")
+                               for j in ("mcp", "pip")])
+        self.held = None
         self.reset(start_flange, start_quat)
 
     # --- setup ----------------------------------------------------------------------------
@@ -274,24 +286,38 @@ class SimStation:
         """Arm joints = q_arm, or by IK to the flange pose; hand at hand_q (default neutral); objects at their start;
         at rest. The arm controller holds the resulting flange pose with this posture as its null-space target."""
         mujoco.mj_resetData(self.m, self.d)
-        if q_arm is None:
+        if self.floating:
+            self._set_mocap(flange_pos, flange_quat)
+        elif q_arm is None:
             q_arm, err = arm_ik(flange_pos, flange_quat)
             if err > 1e-3:
                 raise ValueError(f"start flange pose {flange_pos} is not reachable (IK error {err * 1e3:.1f} mm)")
-        for n, v in zip(contract.ARM_JOINT_NAMES, q_arm):
+        for n, v in zip([] if self.floating else contract.ARM_JOINT_NAMES, [] if q_arm is None else q_arm):
             self.d.qpos[self.m.joint(n).qposadr[0]] = v
         q_hand = hand.NEUTRAL_RAD if hand_q is None else np.asarray(hand_q, dtype=np.float64)
         self.d.qpos[self.hand_qadr] = q_hand
         self.d.ctrl[self.hand_acts] = q_hand
         mujoco.mj_forward(self.m, self.d)
-        self.arm.reset()
-        self.arm_joints.reset()
+        if not self.floating:
+            self.arm.reset()
+            self.arm_joints.reset()
         self.arm_mode = "cartesian"
         self.contacts, self.self_contacts, self.max_contact_n = {}, {}, 0.0
         self.reflex, self._reflex_armed_at = None, self.t
+        if self.held is not None:
+            self._release()
 
     # --- commands (what policy_node sends in Live) -------------------------------------------
+    def _set_mocap(self, pos, quat_xyzw):
+        if pos is None:
+            return
+        x, y, z, w = np.asarray(quat_xyzw, dtype=np.float64)
+        self.d.mocap_pos[self.mocap], self.d.mocap_quat[self.mocap] = pos, [w, x, y, z]
+
     def command_arm(self, pos, quat_xyzw):
+        if self.floating:             # perfect tracking: the flange is there from the next step on
+            self._set_mocap(pos, quat_xyzw)
+            return
         if self.reflex:
             return
         if self.arm_mode != "cartesian":
@@ -312,13 +338,69 @@ class SimStation:
 
     def step(self, seconds):
         for _ in range(max(1, int(round(seconds / self.m.opt.timestep)))):
-            (self.arm_joints if self.arm_mode == "joint" else self.arm).compute()
+            if not self.floating:
+                (self.arm_joints if self.arm_mode == "joint" else self.arm).compute()
             mujoco.mj_step(self.m, self.d)
+            if self.sticky:
+                self._sticky_grasp()
             self._record_contacts()
             if self.reflexes and self.reflex is None:
                 why = self._reflex_reason()
                 if why:
                     self.trigger_reflex(why)
+
+    # --- sticky grasp: a stand-in for grasping, to test what a policy does once the cube is in the hand -----------
+    def _palm_T(self):
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = self.d.site_xmat[self.site["palm"]].reshape(3, 3), self.d.site_xpos[self.site["palm"]]
+        return T
+
+    def _obj_T(self, b):
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = self.d.xmat[b].reshape(3, 3), self.d.xpos[b]
+        return T
+
+    def _sticky_grasp(self):
+        """The fingers closed (mean index..pinky mcp/pip flexion > close_deg) with an object's centre within radius_m
+        of the fingertips' mean, or touched by at least two hand parts: the object follows the palm rigidly, its
+        contacts off; it drops when they open (< open_deg)."""
+        flex = float(self.d.qpos[self.hand_qadr[self._flex]].mean())
+        if self.held is None:
+            if flex < self.sticky_close:
+                return
+            tips = self.d.site_xpos[self.tip_sites].mean(0)
+            touching = {}
+            for c in self.d.contact[:self.d.ncon]:
+                b1, b2 = self.m.geom_bodyid[c.geom1], self.m.geom_bodyid[c.geom2]
+                for ob, other in ((b1, b2), (b2, b1)):
+                    if ob in self.obj_bodies and self.m.geom_contype[c.geom1 if other == b1 else c.geom2] \
+                            == sim_model.ROBOT_CONTYPE:
+                        touching.setdefault(ob, set()).add(other)
+            for k, b in enumerate(self.obj_bodies):
+                if np.linalg.norm(self.d.xpos[b] - tips) < self.sticky_radius or len(touching.get(b, ())) >= 2:
+                    geoms = [g for g in range(self.m.ngeom) if self.m.geom_bodyid[g] == b]
+                    self.held = (k, b, np.linalg.inv(self._palm_T()) @ self._obj_T(b), geoms,
+                                 self.m.geom_contype[geoms].copy(), self.m.geom_conaffinity[geoms].copy())
+                    self.m.geom_contype[geoms] = 0
+                    self.m.geom_conaffinity[geoms] = 0
+                    break
+            return
+        if flex < self.sticky_open:
+            self._release()
+            return
+        k, b, T_palm_obj, *_ = self.held
+        T = self._palm_T() @ T_palm_obj
+        j = self.m.body_jntadr[b]
+        qa, va = self.m.jnt_qposadr[j], self.m.jnt_dofadr[j]
+        q = np.empty(4)
+        mujoco.mju_mat2Quat(q, T[:3, :3].reshape(9))
+        self.d.qpos[qa:qa + 3], self.d.qpos[qa + 3:qa + 7] = T[:3, 3], q
+        self.d.qvel[va:va + 6] = 0.0
+
+    def _release(self):
+        k, b, _, geoms, contype, conaff = self.held
+        self.m.geom_contype[geoms], self.m.geom_conaffinity[geoms] = contype, conaff
+        self.held = None
 
     def _body(self, g):
         return self.m.body(self.m.geom_bodyid[g]).name
@@ -408,6 +490,8 @@ class SimStation:
         return self.d.qpos[self.hand_qadr].copy()
 
     def arm_q(self):
+        if self.floating:
+            return None
         return np.array([self.d.qpos[self.m.joint(n).qposadr[0]] for n in contract.ARM_JOINT_NAMES])
 
     def keypoints(self):

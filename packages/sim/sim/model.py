@@ -64,6 +64,9 @@ SCENE_CONTYPE, SCENE_CONAFF = 1, 3
 
 DEFAULTS = {
     "timestep": 0.001,
+    # True: no Panda; the hand's mount hangs from a mocap body at the flange, placed exactly where commanded (a hand
+    # with perfect arm tracking, to test a policy without the arm or its controller)
+    "floating": False,
     # x 0.15-1.0, y +-0.55: room to place the objects anywhere the arm reaches without them falling off
     "table": {"size": [0.85, 1.1], "center": [0.575, 0.0], "board_z_m": 0.005},
     "arm": {"damping": 1.0, "armature": 0.1},
@@ -175,7 +178,8 @@ def build(conf, sim_conf=None):
     wb.add_geom(name="pedestal", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.12, 0.12, 0.375],
                 pos=[-0.04, 0, z_table - 0.375 - 0.001], rgba=[0.3, 0.3, 0.32, 1], contype=0, conaffinity=0)
 
-    # --- Panda
+    # --- Panda, or (floating) a mocap flange the hand hangs from
+    floating = bool(sc["floating"])
     ac = sc["arm"]
     panda = load_joints(PANDA_URDF)
     lims = {j.name: (j.lower, j.upper) for j in panda}
@@ -185,12 +189,15 @@ def build(conf, sim_conf=None):
         body.add_joint(name=j.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=j.axis, range=list(lims[j.name]),
                        damping=ac["damping"], armature=ac["armature"])
 
-    base = wb.add_body(name="right_link0")
-    base.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="panda_link0", contype=0, conaffinity=0,
-                  group=VISUAL_GROUP, material="panda_mat")
-    panda_vis = {f"right_link{i}": (f"link{i}", (0, 0, 0)) for i in range(1, 8)}
-    _add_chain(spec, base, "right_link0", _tree(panda), panda_vis, PANDA_MASS, 0.0, "panda_", arm_hinge)
-    flange = spec.body("right_link8")
+    if floating:
+        flange = wb.add_body(name="right_link8", mocap=True, pos=[0.45, 0.0, 0.40], quat=[0, 1, 0, 0])
+    else:
+        base = wb.add_body(name="right_link0")
+        base.add_geom(type=mujoco.mjtGeom.mjGEOM_MESH, meshname="panda_link0", contype=0, conaffinity=0,
+                      group=VISUAL_GROUP, material="panda_mat")
+        panda_vis = {f"right_link{i}": (f"link{i}", (0, 0, 0)) for i in range(1, 8)}
+        _add_chain(spec, base, "right_link0", _tree(panda), panda_vis, PANDA_MASS, 0.0, "panda_", arm_hinge)
+        flange = spec.body("right_link8")
     flange.add_site(name="flange", size=[0.01] * 3, rgba=[1, 0.3, 0.1, 0.6])
 
     # --- adapter plate + ORCA (hand_root placed so that its `mount` link sits on the plate)
@@ -221,8 +228,8 @@ def build(conf, sim_conf=None):
     from imitate_common.collision import CAPSULES_PATH
     if CAPSULES_PATH.exists():
         for link, caps in json.loads(CAPSULES_PATH.read_text()).items():
-            if link == "right_link0":
-                continue          # the base sits on its pedestal beside the table
+            if link == "right_link0" or (floating and link.startswith("right_link")):
+                continue          # the base sits on its pedestal beside the table; floating: no arm links
             body = spec.body(link)
             for c in (caps if isinstance(caps, list) else [caps]):
                 a, b = np.asarray(c["a"]), np.asarray(c["b"])
@@ -251,7 +258,7 @@ def build(conf, sim_conf=None):
     spec.body("pinky_pp").add_site(name="pinky_knuckle", size=[0.004] * 3, rgba=[0.1, 0.4, 1, 1])
 
     # --- actuators: arm torque (the Python controller computes it), hand position servos
-    for n in contract.ARM_JOINT_NAMES:
+    for n in [] if floating else contract.ARM_JOINT_NAMES:
         spec.add_actuator(name=f"arm_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT,
                           ctrlrange=[-effort[n], effort[n]])
     for n in hand.JOINT_NAMES:
@@ -294,7 +301,8 @@ def build(conf, sim_conf=None):
             pos, quat = _pose(T)
             wb.add_camera(name=name, pos=pos, quat=quat, fovy=float(np.rad2deg(2 * np.arctan(h / 2 / K[1, 1]))))
     wb.add_camera(name="overview", pos=[1.35, -0.85, 0.75], xyaxes=[0.53, 0.85, 0, -0.35, 0.22, 0.91])
-    _exclude_rest_contacts(spec)
+    if not floating:
+        _exclude_rest_contacts(spec)
     return spec, {"z_table": z_table, "sim_conf": sc, "calib": calib}
 
 

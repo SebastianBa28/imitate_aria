@@ -1,0 +1,7 @@
+# Test of the policy's arm motion alone (pixi run -e sim-policy sim-ours grasp:=true): the arm follows the palm of the
+# predicted keypoints, the fingers are scripted (close when the cube is between them, open over the tray), the model
+# sees its fingers obey; the sim's sticky grasp holds the cube in a closed hand. deploy/policies/palm_track.py.
+policy:
+  scripted_grasp: {enabled: true, radius_m: 0.05, close_s: 1.0}
+sim:
+  sticky_grasp: {enabled: true, radius_m: 0.06, close_deg: 45, open_deg: 20}

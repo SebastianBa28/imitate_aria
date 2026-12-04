@@ -37,7 +37,7 @@ The terminal shows `contact: <part> / <object>`, `self-collision: ...`, `pose ou
 contact, so the hand can grasp. Stop with Ctrl-C (takes ~10 s). Settings for the sim: `packages/deploy/config/sim.yaml`
 (merged over `station.yaml`).
 
-**A trained model instead of the sliders** (everything about it, findings and the open problem: [TRAINED_POLICY.md](TRAINED_POLICY.md)) (once: `pixi install -e sim-policy`, adds CUDA torch):
+**A trained model instead of the sliders** (everything about it, the floating-hand and ghost tools, findings and next steps: [TRAINED_POLICY.md](TRAINED_POLICY.md)) (once: `pixi install -e sim-policy`, adds CUDA torch):
 ```bash
 pixi run -e sim-policy sim-ours     # our VN-transformer (../policy/policies/policy_best.pt)
 pixi run -e sim-policy sim-aina     # AINA (../policy/policies/aina_best.pt)

@@ -86,6 +86,7 @@ class PolicyNode(Node):
         if self.needs_objects:
             self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
+        self.create_subscription(String, contract.POLICY_CHUNK, self.on_chunk, 10)
         self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
         self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
         self.keypoints_pub = self.create_publisher(PointCloud2, contract.POLICY_KEYPOINTS, 5)
@@ -96,7 +97,8 @@ class PolicyNode(Node):
         self.create_timer(1.0 / pc["hz"], self.tick)
         self.create_timer(1.0, self.publish_state)
         self.publish_state()
-        self.get_logger().info(f"policy {pc['plugin']} at {pc['hz']} Hz, mode preview")
+        self.get_logger().info(f"policy {pc['plugin']} at {pc['hz']} Hz, mode preview"
+                               + (f", checkpoint {pc['checkpoint']}" if pc.get("checkpoint") else ""))
 
     # --- inputs ---------------------------------------------------------------------------
     def now(self):
@@ -185,6 +187,20 @@ class PolicyNode(Node):
             self.get_logger().info(self.message)
         else:
             self.get_logger().warning(self.message)
+        self.publish_state()
+
+    def on_chunk(self, msg):
+        """POLICY_CHUNK: new chunk settings for a policy that has set_chunk (palm_track.py), only while idle."""
+        if not hasattr(self.policy, "set_chunk"):
+            self.message = f"chunk: {type(self.policy).__name__} has no chunk settings"
+        elif self.status != "idle":
+            self.message = "chunk: stop first: chunk settings only change while idle"
+        else:
+            try:
+                self.message = f"chunk: {self.policy.set_chunk(json.loads(msg.data))}"
+            except (ValueError, TypeError) as e:
+                self.message = f"chunk: {e}"
+        self.get_logger().info(self.message)
         self.publish_state()
 
     def run_command(self, cmd):
@@ -296,6 +312,8 @@ class PolicyNode(Node):
         state = {"status": self.status, "mode": self.mode, "message": self.message, "steps": self.steps,
                  "plugin": self.conf["policy"]["plugin"], "uses_arm": self.uses_arm,
                  "home_configured": self.home is not None}
+        if hasattr(self.policy, "chunk_settings"):
+            state["chunk"] = self.policy.chunk_settings()
         self.state_pub.publish(String(data=json.dumps(state)))
 
 

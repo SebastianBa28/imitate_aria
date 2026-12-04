@@ -6,4 +6,5 @@ policy:
   checkpoint: ../policy/policies/policy_best.pt     # train.py, Dec 1, robot frame, not normalised
   model: {module: "deploy.policies.models.vn_transformer:Policy"}
   retarget: {wrist_deg: -65.0}                       # palm level, as with the sliders
-  chunk: {execute_steps: 5, reach_tol_m: 0.015, reach_timeout_s: 1.0}    # play 0.5 s of each 3 s chunk (palm_track.py)
+  chunk: {execute_steps: 5, reach_tol_m: 0.015, reach_timeout_s: 1.0, anchor_steps: 5,
+          crossfade_steps: 3}   # 0.5 s of each 3 s plan; the first anchored to the hand, the next ones cross-faded (palm_track.py)

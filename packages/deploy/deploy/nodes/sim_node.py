@@ -284,7 +284,22 @@ class SimNode(Node):
                 "default_palm": list(sc.get("palm_start", [0.50, 0.0, 0.30])),
                 "default_rpy": list(sc.get("palm_start_rpy", [0.0, 0.0, 0.0])),
                 "table": {"size": list(mc["table"]["size"]), "center": list(mc["table"]["center"])},
-                "halves": [list(o["half"][:2]) for o in mc["objects"]]}
+                "halves": [list(o["half"][:2]) for o in mc["objects"]], "chunk": self._chunk_presets()}
+
+    def _chunk_presets(self):
+        """For the window's chunk controls: the policy's current settings and the presets (config/sim_chunk_*.yaml)."""
+        import yaml
+
+        from deploy import config as cfg
+
+        keys = ("execute_steps", "anchor_steps", "crossfade_steps", "slowdown")
+        blank = dict(zip(keys, (0, 0, 0, 1.0)))
+        presets = {"blend": blank}
+        for path in sorted(cfg.resolve("config").glob("sim_chunk_*.yaml")):
+            c = (yaml.safe_load(path.read_text()).get("policy") or {}).get("chunk") or {}
+            presets[path.stem[len("sim_chunk_"):]] = {**blank, **{k: c[k] for k in keys if k in c}}
+        now = (self.conf.get("policy") or {}).get("chunk") or {}
+        return {"now": {**blank, **{k: now[k] for k in keys if k in now}}, "presets": presets}
 
     # --- outputs ------------------------------------------------------------------------------------------
     def stamp(self):

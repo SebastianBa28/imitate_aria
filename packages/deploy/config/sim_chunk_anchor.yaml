@@ -1,0 +1,4 @@
+# Option 1: play 0.5 s of each plan, then wait until reached; each plan starts at the measured hand.
+# Pick it with: pixi run -e sim-policy sim-ours chunk:=anchor   (deploy/policies/palm_track.py)
+policy:
+  chunk: {execute_steps: 5, anchor_steps: 5, crossfade_steps: 0, slowdown: 1.0}

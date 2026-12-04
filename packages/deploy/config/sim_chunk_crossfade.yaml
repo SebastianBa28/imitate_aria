@@ -1,0 +1,4 @@
+# Option 2: a new plan every 0.5 s, its first 3 steps blended from the old plan's last 3 (no pause).
+# Pick it with: pixi run -e sim-policy sim-ours chunk:=crossfade   (deploy/policies/palm_track.py)
+policy:
+  chunk: {execute_steps: 5, anchor_steps: 5, crossfade_steps: 3, slowdown: 1.0}

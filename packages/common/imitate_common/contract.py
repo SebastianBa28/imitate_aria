@@ -52,4 +52,7 @@ POLICY_METRICS = "/policy/metrics"                 # std_msgs/String, JSON (see 
 POLICY_STATE = "/policy/state"                     # std_msgs/String, JSON, latched
 POLICY_KEYPOINTS = "/policy/keypoints"             # PointCloud2 (ros_util.points_msg, obj_id = keypoint index): the
                                                    # keypoint targets behind the last action, when the policy gives them
+POLICY_CHUNK = "/policy/chunk"                     # std_msgs/String, JSON {execute_steps, anchor_steps, crossfade_steps,
+                                                   # slowdown}: how a chunked policy plays its plans (palm_track.py);
+                                                   # applied while idle, the result shows in POLICY_STATE
 POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|stop|reset|home|live|preview; result shows in POLICY_STATE

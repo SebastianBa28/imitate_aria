@@ -77,6 +77,8 @@ sim = { cmd = "ros2 launch launch/robot.launch.py sim:=true", env = { ROS_DOMAIN
 [feature.model.tasks]
 sim-ours = { cmd = "ros2 launch launch/robot.launch.py sim:=true controls:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml:config/sim_ours.yaml" } }
 sim-aina = { cmd = "ros2 launch launch/robot.launch.py sim:=true controls:=true", env = { ROS_DOMAIN_ID = "42", IMITATE_DEPLOY_OVERRIDES = "config/sim.yaml:config/sim_aina.yaml" } }
+ghost = "python ../sim/ghost.py"   # the policy alone, no arm (packages/sim/ghost.py): --model ours|aina --chunk ... --run
+hand = "python ../sim/ghost.py --hand"   # the policy on a floating ORCA hand, no Franka (perfect arm tracking): --grasp --chunk ... --checkpoint ...
 
 [environments]
 default = { solve-group = "main" }

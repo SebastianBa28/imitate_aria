@@ -1,0 +1,4 @@
+# Option 3: play 1.5 s of each plan 3x slower (4.5 s, within the arm's 10 cm/s step limit), then wait until reached.
+# Pick it with: pixi run -e sim-policy sim-ours chunk:=long   (deploy/policies/palm_track.py)
+policy:
+  chunk: {execute_steps: 15, anchor_steps: 5, crossfade_steps: 0, slowdown: 3.0}

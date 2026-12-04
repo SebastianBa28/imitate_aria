@@ -6,7 +6,9 @@ triangle's centre + roll/pitch/yaw), then run the policy from there.
   the arm's start x, y.
 - Arm start: Move arm sends the palm pose to sim_node (/sim/setup, JSON): it puts the arm in a natural posture
   holding the palm there (or reports that none reaches it). Default arm = the config's start (sim.palm_start).
-- Run policy = Reset, Live, Start on policy_node; Stop stops it.
+- Chunk settings (deploy/policies/palm_track.py): steps played per 30-step plan (0 = predict every tick and blend),
+  anchor, cross-fade, slowdown; combine freely, presets fill them. Sent to policy_node (POLICY_CHUNK) at Run policy.
+- Run policy = Reset, chunk settings, Live, Start on policy_node; Stop stops it.
 The window is its own process (Tk next to the MuJoCo viewer in one process segfaults X11).
 
 Palm orientation: roll/pitch/yaw (deg, base axes z-y-x) applied to the level palm with the fingers along +x;
@@ -61,10 +63,13 @@ def window(initial):
     node = rclpy.create_node("sim_controls")
     cmd = node.create_publisher(String, contract.POLICY_COMMAND, 10)
     setup = node.create_publisher(String, SETUP_TOPIC, 10)
+    chunk_pub = node.create_publisher(String, contract.POLICY_CHUNK, 10)
     objects_pub = node.create_publisher(String, OBJECTS_TOPIC, 10)
-    state = {"policy": {}, "sim": {}}
+    state = {"policy": {}, "sim": {}, "metrics": {}}
     node.create_subscription(String, contract.POLICY_STATE,
                              lambda m: state.__setitem__("policy", json.loads(m.data)), LATCHED_QOS)
+    node.create_subscription(String, contract.POLICY_METRICS,
+                             lambda m: state.__setitem__("metrics", json.loads(m.data)), 10)
     node.create_subscription(String, "/sim/state", lambda m: state.__setitem__("sim", json.loads(m.data)), LATCHED_QOS)
 
     objs = [list(o) for o in initial["objects"]]
@@ -210,6 +215,19 @@ def window(initial):
                                        ("pitch", "pitch (deg, + = fingertips down)", -60, 90, 1, a[1]),
                                        ("yaw", "yaw (deg)", -120, 120, 1, a[2])):
         slider(key, label, lo, hi, res, v, draw)
+    chunk = initial["chunk"]
+    heading("Chunk settings (combine freely; sent at Run policy)")
+    for key, label, lo, hi, res in (("execute_steps", "steps played per plan (of 30; 0 = blend every tick)", 0, 30, 1),
+                                    ("anchor_steps", "anchor: fade from the hand over (steps)", 0, 15, 1),
+                                    ("crossfade_steps", "cross-fade overlap (steps)", 0, 15, 1),
+                                    ("slowdown", "slowdown (x)", 1.0, 5.0, 0.5)):
+        slider(key, label, lo, hi, res, chunk["now"][key], lambda: None)
+    pre = tk.Frame(root)
+    pre.grid(row=row[0], column=1, columnspan=2, sticky="w")
+    row[0] += 1
+    tk.Label(pre, text="presets:").pack(side="left")
+    for name, values in chunk["presets"].items():
+        tk.Button(pre, text=name, command=lambda v=values: set_sliders(list(v.items()))).pack(side="left", padx=2)
     guard["on"] = False
 
     def send(c):
@@ -227,9 +245,14 @@ def window(initial):
         draw()
         move_arm()
 
+    def send_chunk():
+        c = {k: float(sliders[k].get()) for k in chunk["now"]}
+        chunk_pub.publish(String(data=json.dumps(c)))
+
     def run():
-        for i, c in enumerate(("reset", "live", "start")):
-            root.after(300 * i, lambda c=c: send(c))
+        steps = (lambda: send("reset"), send_chunk, lambda: send("live"), lambda: send("start"))
+        for i, f in enumerate(steps):
+            root.after(300 * i, f)
 
     bar = tk.Frame(root)
     bar.grid(row=row[0], column=1, columnspan=2, pady=8)
@@ -240,11 +263,26 @@ def window(initial):
     label = tk.Label(root, font=("monospace", 9), justify="left", wraplength=420)
     label.grid(row=row[0] + 1, column=1, columnspan=2, sticky="w", pady=(0, 8))
 
+    def grasp_line(m):
+        """The scripted grasp (grasp:=true) from the policy metrics, while the policy runs."""
+        if "policy.phase" not in m:
+            return "grasp mode: off (the policy moves the fingers)" if m else "grasp mode: - (shown while running)"
+        phase = ("reach", "grasp", "release")[int(m["policy.phase"])]
+        return (f"grasp mode: {phase}, grasp point {m['policy.grasp_gap_mm'] / 10:.1f} cm from the cube "
+                f"(closes under 5), hand {m['policy.grip'] * 100:.0f} % closed")
+
     def poll():
-        rclpy.spin_once(node, timeout_sec=0.0)
+        for _ in range(10):                   # metrics come at 10 Hz on top of the other topics
+            rclpy.spin_once(node, timeout_sec=0.0)
         pol, sim = state["policy"], state["sim"]
+        c = pol.get("chunk") or {}
+        chunk_now = (("blend every tick" if not c.get("execute_steps") else
+                      f"{c['execute_steps']} steps/plan, anchor {c['anchor_steps']}, cross-fade {c['crossfade_steps']}, "
+                      f"slowdown {c['slowdown']}") if c else "-")
         label.config(text=(f"policy: {pol.get('status', '?')} ({pol.get('mode', '?')}), {pol.get('steps', 0)} steps  "
                            f"{pol.get('message', '')}\n"
+                           f"chunk in use: {chunk_now}\n"
+                           f"{grasp_line(state['metrics'])}\n"
                            f"arm: {sim.get('setup', '-')}\n"
                            f"touching: {', '.join(sim.get('contacts', [])) or 'nothing'}"))
         root.after(50, poll)
