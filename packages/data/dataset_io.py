@@ -26,10 +26,10 @@ Frame (log.py flags; the npz files are never changed, the transforms are applied
                       calibrated table frame of an in-scene episode
     --align           Aria episodes moved by the T_ref_world in their <stem>_align.json (align.py) into the in-scene
                       reference demo's table frame; in-scene episodes are accepted if processed with that demo's
-                      calib.json (same table frame)
-    --robot-frame     the robot base frame: T_base_world from calib.json (scene_handeye.py) applied on top: in-scene
-                      episodes use their own calib.json, Aria episodes T_base_world of their reference demo's
-                      calib.json composed with T_ref_world. Refused without T_base_world or (Aria) an alignment.
+                      cam_world_calib.json (same table frame)
+    --robot-frame     the robot base frame: T_base_world from world_base_calib.json (scene_handeye.py) applied on top:
+                      in-scene episodes use their own calibration's, Aria episodes T_base_world of their reference
+                      demo's calibration composed with T_ref_world. Refused without T_base_world or (Aria) an alignment.
 Re-calibrating or re-aligning therefore only means rebuilding the dataset.
 --trim cuts each episode after the right hand last was in the workspace (trim_end: within TRIM["radius_m"] of the
 objects' start centroid in xy and not below the table): the walk to the PC that stops the recording is not a skill.
@@ -44,6 +44,7 @@ import cv2
 import numpy as np
 
 from aina.geometry import transform
+from aina.scene_io import load_calib
 
 DEFAULT_REPO_ID = "SebastianBa28/imitate-aria"
 DEFAULT_ROOT = os.path.join("datasets", "imitate-aria")
@@ -174,14 +175,17 @@ def place_points(arr, obj_id, names_ep, names_ds, n_points):
 
 
 def load_calib_base(calib_path, what):
-    """T_base_world (4,4) from a calib.json (scene_handeye.py); EpisodeError if missing."""
-    if not calib_path or not os.path.isfile(calib_path):
-        raise EpisodeError(f"{what}: calib.json {calib_path!r} not found")
-    with open(calib_path) as f:
-        c = json.load(f)
-    if c.get("T_base_world") is None:
-        raise EpisodeError(f"{what}: {calib_path} has no T_base_world (run scene_handeye.py)")
-    return np.asarray(c["T_base_world"], np.float64)
+    """T_base_world (4,4) for a camera-world calibration file (world_base_calib.json next to it, from
+    scene_handeye.py; or a legacy calib.json's own); EpisodeError if missing or stale."""
+    if not calib_path or not os.path.exists(calib_path):
+        raise EpisodeError(f"{what}: calibration {calib_path!r} not found")
+    try:
+        c = load_calib(calib_path)
+    except (OSError, ValueError) as e:
+        raise EpisodeError(f"{what}: {e}") from e
+    if c["T_base_world"] is None:
+        raise EpisodeError(f"{what}: no T_base_world for {calib_path} (run scene_handeye.py)")
+    return c["T_base_world"]
 
 
 TRIM = {"radius_m": 0.45, "below_table_m": 0.03, "start_frames": 5}
@@ -288,7 +292,7 @@ class EpisodeWriter:
         return stem in self.sources
 
     def _transform(self, npz_path, d):
-        """(T (4,4) or None, table calib.json this episode's table frame belongs to, or None) for self.mode."""
+        """(T (4,4) or None, table calibration file this episode's table frame belongs to, or None) for self.mode."""
         if self.mode == "native":
             return None, None
         if str(d.get("source", "")) == "scene":

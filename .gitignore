@@ -50,6 +50,8 @@ raw_data/*
 !raw_data/scene/
 raw_data/scene/*/*
 !raw_data/scene/*/calib.json
+!raw_data/scene/*/cam_world_calib.json
+!raw_data/scene/*/world_base_calib.json
 !raw_data/scene/*/calib_check.jpg
 !raw_data/scene/*/calib_3d.png
 !raw_data/scene/*/cross_reproj.jpg

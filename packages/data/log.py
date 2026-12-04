@@ -42,7 +42,7 @@ def main():
     ap.add_argument("--align", action="store_true",
                     help="Aria episodes into the in-scene reference demo's table frame (<stem>_align.json, align.py)")
     ap.add_argument("--robot-frame", action="store_true",
-                    help="everything into the robot base frame (T_base_world from calib.json; Aria episodes need "
+                    help="everything into the robot base frame (T_base_world from world_base_calib.json; Aria episodes need "
                          "align.py first)")
     ap.add_argument("--trim", action="store_true",
                     help="cut each episode after the right hand last was in the workspace (dataset_io.trim_end)")

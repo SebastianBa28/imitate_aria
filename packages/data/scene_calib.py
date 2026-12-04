@@ -19,17 +19,19 @@ of the board, z UP out of the table. Units: metres.
     uv run python packages/data/scene_calib.py <clip> --squares 10x5 --dictionary DICT_6X6_250 --square-mm 25 \
         --marker-mm 18 --board-z-mm 3
 
-Writes <clip>/calib.json, <clip>/calib_check.jpg (world axes + board corners drawn on each camera) and
+Writes <clip>/cam_world_calib.json, <clip>/calib_check.jpg (world axes + board corners drawn on each camera) and
 <clip>/depth_fit.png (sensor depth error vs distance per camera, before/after the depth correction).
 scene_process.py picks up the calibration clip of the same day automatically (or --calib PATH).
 
-calib.json:
+cam_world_calib.json:
     world            text description of the frame
     board            board spec (squares, square/marker size, dictionary)
     cameras.<cam>    T_world_cam (4x4, camera->world), K (3x3), dist, size [W,H], rms_px, n_obs,
                      depth_correction (see below; null if too few samples)
-    T_base_world     robot base <- world (4x4), null until the hand-eye calibration is done
     checks           cross-camera triangulation error of the board corners, camera baseline
+The robot base <- world transform is not in it: scene_handeye.py writes world_base_calib.json next to it.
+A world_base_calib.json from before a rerun of this script no longer matches and is refused when loaded
+(it records the sha256 of the cam_world_calib.json it was solved against): rerun scene_handeye.py.
 
 Method: per camera, ChArUco corners -> solvePnP for every frame; T_world_cam from the still flat frames;
 then one joint least-squares over all frames that both cameras see (camera poses + one board pose per
@@ -56,7 +58,7 @@ from scipy.sparse import lil_matrix
 from scipy.spatial.transform import Rotation
 
 from aina.geometry import inv, transform, triangulate
-from aina.scene_io import SceneRecording
+from aina.scene_io import CAM_WORLD_FILE, WORLD_BASE_FILE, SceneRecording
 
 BOARD = {"squares_x": 7, "squares_y": 5, "square_mm": 36.0, "marker_mm": 27.0, "dictionary": "DICT_5X5_100",
          "z_mm": 0.0}  # fits A4; z_mm = height of the board surface above the table (e.g. a screen)
@@ -490,10 +492,9 @@ def main():
                         "dist": cams[c].dist.tolist(), "size": list(cams[c].size), "rms_px": round(rms[c], 3),
                         "n_obs": sum(1 for o in obs if o[1] == c), "depth_correction": depth_corr[c]}
                     for c in cams},
-        "T_base_world": None,
         "checks": checks,
     }
-    path = os.path.join(rec.dir, "calib.json")
+    path = os.path.join(rec.dir, CAM_WORLD_FILE)
     with open(path, "w") as f:
         json.dump(out, f, indent=1)
     imgs = []
@@ -504,6 +505,8 @@ def main():
     cv2.imwrite(os.path.join(rec.dir, "calib_check.jpg"),
                 np.hstack([cv2.resize(im, (int(im.shape[1] * h / im.shape[0]), h)) for im in imgs]))
     print(f"wrote {path}, calib_check.jpg and depth_fit.png")
+    if os.path.isfile(os.path.join(rec.dir, WORLD_BASE_FILE)):
+        print(f"  {WORLD_BASE_FILE} in this clip was solved against the previous calibration: rerun scene_handeye.py")
 
 
 if __name__ == "__main__":

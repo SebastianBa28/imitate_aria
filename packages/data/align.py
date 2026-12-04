@@ -30,7 +30,7 @@ log.py --align) and a check figure (--plot): top and side views of every aligned
 object centroids over the reference demo, and the per-recording checks.
 
 <stem>_align.json:
-    ref, ref_npz, ref_calib     reference demo, its npz and the calib.json it was processed with
+    ref, ref_npz, ref_calib     reference demo, its npz and the camera-world calibration file it was processed with
     T_ref_world (4x4)           Aria VIO world -> reference (table) frame
     yaw_deg, t_m                the rotation about z and the translation
     frames                      {aria: [...], ref: [...]} hand frames used; object_frames: n first frames

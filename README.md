@@ -131,7 +131,7 @@ uv run python packages/data/log.py --overwrite --input output/scene --repo-id Se
 - `scene_pack.py`: thousands of images become two files per camera, about 4× smaller (colour H.264 CRF 18, about 9×;
   depth FFV1, lossless, 2–6×). It checks every pack (frame count, depth bit-exact, colour PSNR) before deleting
   anything. Every script reads raw and packed recordings.
-- `scene_calib.py`: writes `<clip>/calib.json` (`T_world_cam` per camera, reprojection RMS, a cross-camera
+- `scene_calib.py`: writes `<clip>/cam_world_calib.json` (`T_world_cam` per camera, reprojection RMS, depth correction, a cross-camera
   triangulation check in mm) and `calib_check.jpg` (world axes drawn on each camera). Expect RMS below 1 px and a check
   below 3 mm. `scene_process.py` automatically uses a solved `calib*` clip from the same day (`--calib PATH` to choose one).
 - `scene_process.py`: per camera, Grounding DINO + SAM 2 on the first frame, half of `N_POINTS` per camera, CoTracker3,
@@ -143,6 +143,7 @@ uv run python packages/data/log.py --overwrite --input output/scene --repo-id Se
   processes one camera in its own camera frame.
 - The scene dataset is separate (`datasets/imitate-aria-scene`): table frame, not the Aria VIO frame, and one set of
   videos per camera (`observation.images.<cam>`, `debug.overlay_<cam>`, `debug.depth_<cam>`).
-- Not done yet: the table to robot base transform (`T_base_world` in `calib.json` is null). It needs a hand-eye
-  calibration: a tag on the end effector, about 10–15 arm poses with varied rotations, seen by at least one camera.
-  The demos don't need re-processing for it.
+- `scene_handeye.py`: the table to robot base transform, written to `<clip>/world_base_calib.json` (`T_base_world`
+  plus the hand-eye residuals) next to `cam_world_calib.json`. It needs a tag on the end effector, about 10–15 arm
+  poses with varied rotations, seen by at least one camera. The demos don't need re-processing for it. Clips
+  calibrated before this split have a single `calib.json`, which is still read.

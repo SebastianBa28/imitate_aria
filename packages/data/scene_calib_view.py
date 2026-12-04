@@ -13,7 +13,7 @@ Uses one frame of the calibration clip (default 0: board flat on the table). Wri
     calib_fused_{bycam,rgb}.ply   with --ply: the raw fused cloud for an interactive viewer
 
 Depth bias: OAK stereo depth reads a few % far. "Corrected" views use the camera's depth_correction from
-calib.json (scene_calib.py, fitted on the board corners) when present, else the ratio sensor depth / calibrated
+cam_world_calib.json (scene_calib.py, fitted on the board corners) when present, else the ratio sensor depth / calibrated
 depth measured on the table plane (world z = 0) away from the board, divided out. The table ratio is printed
 for the raw and the corrected depth (corrected ~1.000 = the stored correction also fits the table). A bias explains a per-camera table offset below
 z = 0 in the raw view; an offset left after correction, or clouds that do not overlap, is calibration error.
@@ -53,7 +53,7 @@ def table_bias(cam, P, T_world_cam, board_c, board_r):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("clip", help="calibration clip folder with calib.json (scene_calib.py)")
+    ap.add_argument("clip", help="calibration clip folder with cam_world_calib.json (scene_calib.py)")
     ap.add_argument("--frame", type=int, default=0, help="frame of the clip to use (default 0, board flat)")
     ap.add_argument("--out", default=None, help="output folder (default: the clip folder)")
     ap.add_argument("--ply", action="store_true", help="also write the fused clouds as .ply (~17 MB each)")
@@ -62,7 +62,7 @@ def main():
     os.makedirs(out, exist_ok=True)
 
     rec = SceneRecording(args.clip)
-    cal = load_calib(os.path.join(args.clip, "calib.json"))
+    cal = load_calib(args.clip, with_base=False)
     spec = cal["board"]
     cam_ids = [c for c in rec.cams if c in cal["cameras"]]
     col = {c: PALETTE[i % len(PALETTE)] for i, c in enumerate(cam_ids)}

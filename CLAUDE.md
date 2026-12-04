@@ -30,10 +30,10 @@ uv run python packages/data/log.py --overwrite | --append FOLDER... | --push [--
 # in-scene (raw_data/scene/<demo>/, one folder per recording):
 uv run python packages/data/scene_pack.py raw_data/scene/* [--delete-frames]     # JPEG/PNG -> color.mp4 + lossless FFV1 depth.mkv
 uv run python packages/data/scene_calib.py --make-board   # printable ChArUco board (PNG+PDF) into packages/data/assets/
-uv run python packages/data/scene_calib.py raw_data/scene/calib_nov30 [--square-mm 36]   # ChArUco clip -> calib.json (T_world_cam)
+uv run python packages/data/scene_calib.py raw_data/scene/calib_nov30 [--square-mm 36]   # ChArUco clip -> cam_world_calib.json (T_world_cam, depth correction)
 #   other board: --squares 10x5 --dictionary DICT_6X6_250 --square-mm 25 --marker-mm 18 --board-z-mm 3 (screen, nov29)
 uv run python packages/data/scene_calib_view.py raw_data/scene/calib_nov30 [--ply]  # check: depth clouds fused in the table frame
-uv run python packages/data/scene_handeye.py raw_data/scene/handeye_nov30* [--tag-mm 80] [--dry-run]  # -> T_base_world in calib.json
+uv run python packages/data/scene_handeye.py raw_data/scene/handeye_nov30* [--tag-mm 80] [--dry-run]  # -> world_base_calib.json (T_base_world)
 uv run python packages/data/scene_process.py raw_data/scene/rubiks_insc_nov30 [--stop 60] [--calib none --cams oak] [--append-to]
 uv run python packages/data/log.py --overwrite --input output/scene --repo-id SebastianBa28/imitate-aria-scene
 # Aria -> in-scene reference demo's table frame (AINA domain alignment), then a separate aligned dataset:
@@ -84,15 +84,18 @@ works unchanged. Scene episodes go into the Aria dataset (one camera, see Domain
 `T_base_world` (robot base <- table) from hand-eye sessions (`record_handeye.py`: AprilTag on the flange, `poses.json`
 with the ROS EE pose per still pose): loop `T_base_ee @ T_ee_tag = T_base_world @ T_world_cam @ T_cam_tag`,
 `cv2.calibrateRobotWorldHandEye` init, then tag-corner reprojection least squares over all cameras; writes
-`T_base_world` + a `handeye` block into the same `calib.json`. Re-running `scene_calib.py` rewrites `calib.json`: run
-`scene_handeye.py` again after it. The npz stays in the table frame; `log.py --robot-frame` applies `T_base_world`.
+`T_base_world` + a `handeye` block into `world_base_calib.json` next to the clip's `cam_world_calib.json` (written by
+`scene_calib.py`), with the sha256 of the camera-world file it was solved against: after re-running `scene_calib.py`,
+`load_calib` refuses the old `world_base_calib.json` until `scene_handeye.py` runs again (`load_calib(..., with_base=False)`
+reads the camera part only). Clips from before the split have one `calib.json` with both, still read when
+`cam_world_calib.json` is absent (`aina/scene_io.py`: `calib_file`, `load_calib`). The npz stays in the table frame; `log.py --robot-frame` applies `T_base_world`.
 `docs/calibration.tex` explains frames, data flow and equations.
 
 **Domain alignment (`align.py`, AINA Sec. III-B3):** one rigid transform per Aria recording into the in-scene
 reference demo's table frame: yaw about z from the right hand at the start, translation = reference object-point
 centroid minus the rotated Aria centroid (first `--frames` frames). Writes `<stem>_align.json` (`T_ref_world` + checks)
 next to the npz and `output/align_check.png`. `dataset_io.py` applies frames at write time (npz untouched): native,
-`--align` (reference table frame) or `--robot-frame` (`T_base_world` of the episode's / reference's calib.json on top);
+`--align` (reference table frame) or `--robot-frame` (`T_base_world` of the episode's / reference's calibration on top);
 `--trim` cuts each episode after the right hand last was in the workspace (`trim_end`). `meta/settings.json` records
 these; mismatching episodes are refused. Videos are always written. An in-scene episode can join an Aria dataset: one camera (`--scene-cam`, default the first) stands in for the Aria videos, letterboxed (`log.py --input output/wild output/scene`, Aria folders first since the first episode sets the video features). AINA's own yaw (full 3D Kabsch on 21 keypoints, then the Euler z angle) failed on our data: the
 reference hand is held sideways and the Aria hands palm-down, so Kabsch wanted 60–140° of tilt. The default is the hand's

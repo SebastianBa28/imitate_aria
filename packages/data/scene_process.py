@@ -8,14 +8,14 @@ Per camera:
   2. N_POINTS[k] // n_cameras points per object, tracked with CoTracker3 through the clip
   3. lifted to 3D with that camera's own aligned sensor depth (median in a LIFT_RADIUS window), then into the
      world with T_world_cam. The sensor depth is first corrected to the calibration with the camera's
-     depth_correction from calib.json (1/z = a/z_sensor + b, see scene_calib.py; --no-depth-correction: raw). Both cameras' points are concatenated per object (same slot count as Aria).
+     depth_correction from cam_world_calib.json (1/z = a/z_sensor + b, see scene_calib.py; --no-depth-correction: raw). Both cameras' points are concatenated per object (same slot count as Aria).
 Hands (WiLoR on every frame of every camera, see aina/hands_wilor.py):
   both cameras see a hand -> its 21 keypoints are triangulated (DLT on undistorted pixels), kept if they
   reproject within --max-reproj px; otherwise -> the best single view, placed metrically from the hand's size
   and corrected with the sensor depth. Stored in Aria landmark order, so dataset_io.py works unchanged.
 
     uv run python packages/data/scene_process.py raw_data/scene/cup_insc_nov30            # calib found automatically
-    uv run python packages/data/scene_process.py raw_data/scene/cup_insc_nov30 --calib raw_data/scene/calib_nov30/calib.json
+    uv run python packages/data/scene_process.py raw_data/scene/cup_insc_nov30 --calib raw_data/scene/calib_nov30
     uv run python packages/data/scene_process.py raw_data/scene/cup_insc_nov27 --cams oak --calib none   # no calibration:
                                                        # one camera only, its camera frame is the world
     uv run python packages/data/scene_process.py ... --append-to   # also add to datasets/imitate-aria-scene
@@ -54,7 +54,7 @@ from aina.geometry import inv, transform, triangulate
 from aina.hands import WRIST_KEYPOINTS, openpose_to_aria, wrist_poses
 from aina.lift import lift_points
 from aina.overlay import draw_overlay
-from aina.scene_io import SceneRecording, find_calib, load_calib
+from aina.scene_io import SceneRecording, calib_file, find_calib, load_calib
 from aina.segment import boxes_grounding_dino, draw_segmentation, masks_sam2
 from aina.track import track_points
 from dataset_io import EpisodeError, EpisodeWriter
@@ -191,11 +191,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("recording", help="demo folder (record_cams.py, raw or packed)")
     ap.add_argument("--calib", default=None,
-                    help="calib.json (default: the clip named by \"calib\" in the demo's session.json, else the same "
+                    help="calibration clip folder or its cam_world_calib.json (default: the clip named by \"calib\" in the demo's session.json, else the same "
                          "day's calibration clip next to the demo); 'none' = no "
                          "calibration, one camera only, in its own camera frame")
     ap.add_argument("--no-depth-correction", dest="depth_correction", action="store_false",
-                    help="use the raw sensor depth even if calib.json has a depth_correction")
+                    help="use the raw sensor depth even if the calibration has a depth_correction")
     ap.add_argument("--cams", default=None, help="comma-separated cameras to use (default: all in the calibration)")
     ap.add_argument("--ref", default=None, help="camera whose timeline defines the frames (default: oak if used)")
     ap.add_argument("--stride", type=int, default=3, help="every Nth reference frame (default 3: 30 -> 10 Hz)")
@@ -225,7 +225,9 @@ def main():
             sys.exit(f"no calibration found for {stem} (a solved calib* clip of the same day next to it): run "
                      "scene_calib.py on the calibration clip, pass --calib PATH, or --calib none --cams <one camera>")
         print(f"calibration: {args.calib}")
-    calib = None if args.calib == "none" else load_calib(args.calib)
+    if args.calib != "none":
+        args.calib = calib_file(args.calib)    # a clip folder -> its file (stored in the npz as calib_file)
+    calib = None if args.calib == "none" else load_calib(args.calib, with_base=False)
 
     want = args.cams.split(",") if args.cams else (list(calib["cameras"]) if calib else list(rec.cams))
     cam_ids = [c for c in want if c in rec.cams]

@@ -10,11 +10,12 @@ Depth is aligned to colour (same pixel = same point), in millimetres along the o
 Frame i of colour/depth = row i of frames.csv. Cameras are not hardware-synced: pair by t_capture_s.
 OAK colour is distorted (OpenCV rational model, 14 coeffs); RealSense colour has zero coefficients.
 
-Depth correction: a camera's `depth_corr` (calib.json cameras.<cam>.depth_correction, fitted by scene_calib.py)
+Depth correction: a camera's `depth_corr` (cam_world_calib.json cameras.<cam>.depth_correction, fitted by scene_calib.py)
 is applied in depth_to_points: 1/z = a/z_sensor + b (z in m). The raw depth images are never changed.
 """
 import csv
 import glob
+import hashlib
 import json
 import os
 
@@ -52,7 +53,7 @@ class SceneCamera:
             if not (n_c == n_d == len(self.t)):
                 print(f"  WARNING {self.id}: {n_c} colour / {n_d} depth images, {len(self.t)} rows in frames.csv")
         self._rays = None
-        self.depth_corr = None        # {"a", "b"} from calib.json, set by the caller (scene_process.py)
+        self.depth_corr = None        # {"a", "b"} from cam_world_calib.json, set by the caller (scene_process.py)
 
     def __len__(self):
         return len(self.t)
@@ -173,20 +174,75 @@ class SceneRecording:
         return t, out
 
 
-def load_calib(path):
-    """calib.json (scene_calib.py) -> dict with numpy T_world_cam / K / dist per camera."""
-    with open(path) as f:
+# A calibration clip folder holds two files:
+#   cam_world_calib.json   scene_calib.py (ChArUco board on the table): per camera T_world_cam, K, dist, depth correction
+#   world_base_calib.json  scene_handeye.py (AprilTag on the flange): T_base_world + the "handeye" block, and the
+#                          sha256 of the cam_world_calib.json it was solved against
+# Clips calibrated before the split have one calib.json with both; it is still read when the new file is absent.
+CAM_WORLD_FILE = "cam_world_calib.json"
+WORLD_BASE_FILE = "world_base_calib.json"
+LEGACY_CALIB_FILE = "calib.json"
+
+
+def calib_file(path):
+    """The camera-world calibration file of a calibration clip folder (cam_world_calib.json, else a legacy
+    calib.json), or path itself if it is a file. None if the folder has neither."""
+    if not os.path.isdir(path):
+        return path
+    for name in (CAM_WORLD_FILE, LEGACY_CALIB_FILE):
+        p = os.path.join(path, name)
+        if os.path.isfile(p):
+            return p
+    return None
+
+
+def world_base_file(cam_world_path):
+    """world_base_calib.json next to a camera-world calibration file."""
+    return os.path.join(os.path.dirname(os.path.abspath(cam_world_path)), WORLD_BASE_FILE)
+
+
+def file_sha256(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def load_calib(path, with_base=True):
+    """Camera-world calibration (a clip folder, cam_world_calib.json or a legacy calib.json) -> dict with numpy
+    T_world_cam / K / dist per camera, plus T_base_world (and "handeye") from world_base_calib.json next to it when
+    present (else a legacy calib.json's own T_base_world, else None). Raises if world_base_calib.json was solved
+    against another version of the camera-world file (scene_calib.py rerun since: rerun scene_handeye.py).
+    with_base=False: the camera-world part only (T_base_world None, world_base_calib.json not read)."""
+    src = calib_file(path)
+    if src is None:
+        raise FileNotFoundError(f"{path}: no {CAM_WORLD_FILE} or {LEGACY_CALIB_FILE} (run scene_calib.py)")
+    with open(src) as f:
         c = json.load(f)
     for cam in c["cameras"].values():
         for k in ("T_world_cam", "K", "dist"):
             cam[k] = np.asarray(cam[k], np.float64)
-    if c.get("T_base_world") is not None:
+    wb_path = world_base_file(src)
+    if not with_base:
+        c.pop("handeye", None)
+        c["T_base_world"] = None
+        return c
+    if os.path.isfile(wb_path):
+        with open(wb_path) as f:
+            wb = json.load(f)
+        want = wb.get("cam_world_sha256")
+        if want is not None and want != file_sha256(src):
+            raise ValueError(f"{wb_path} was solved against another version of {src} (scene_calib.py was rerun): "
+                             "rerun scene_handeye.py")
+        c["T_base_world"] = wb.get("T_base_world")
+        if "handeye" in wb:
+            c["handeye"] = wb["handeye"]
+    c.setdefault("T_base_world", None)
+    if c["T_base_world"] is not None:
         c["T_base_world"] = np.asarray(c["T_base_world"], np.float64)
     return c
 
 
 def find_calib(rec_dir):
-    """The calib.json for a demo. If its session.json has "calib" (a calibration clip folder name next to the demo,
+    """The camera-world calibration file (calib_file) for a demo. If its session.json has "calib" (a calibration clip folder name next to the demo,
     e.g. "calib_nov30_1"), that one. Otherwise the calibration clip (folder name starting with 'calib', same parent
     folder, already solved by scene_calib.py) from the same day: the latest one recorded before this demo, else the
     first one after it. None if there is none."""
@@ -195,14 +251,16 @@ def find_calib(rec_dir):
         session = json.load(f)
     started = session["started"]
     if session.get("calib"):
-        cj = os.path.join(parent, session["calib"], "calib.json")
-        if not os.path.isfile(cj):
-            raise FileNotFoundError(f"{rec_dir}/session.json names calib {session['calib']!r}, but {cj} does not exist")
+        d = os.path.join(parent, session["calib"])
+        cj = calib_file(d) if os.path.isdir(d) else None
+        if cj is None:
+            raise FileNotFoundError(f"{rec_dir}/session.json names calib {session['calib']!r}, but {d} has no "
+                                    f"{CAM_WORLD_FILE} or {LEGACY_CALIB_FILE}")
         return cj
     before, after = None, None
     for d in glob.glob(os.path.join(parent, "calib*")):
-        cj, sj = os.path.join(d, "calib.json"), os.path.join(d, "session.json")
-        if not (os.path.isfile(cj) and os.path.isfile(sj)):
+        cj, sj = calib_file(d), os.path.join(d, "session.json")
+        if not (cj and os.path.isfile(sj)):
             continue
         with open(sj) as f:
             s = json.load(f)["started"]

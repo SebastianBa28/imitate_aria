@@ -5,7 +5,7 @@ capture sessions (record_cams handeye mode: a marker plate on the flange, the ro
 the end-effector pose from ROS + a few frames per camera).
 
     uv run python packages/data/scene_handeye.py raw_data/scene/handeye_nov29_1 raw_data/scene/handeye_nov29_2
-        [--calib raw_data/scene/calib_screen_nov29/calib.json] [--tag-mm 80] [--dry-run]
+        [--calib raw_data/scene/calib_screen_nov29] [--tag-mm 80] [--dry-run]
 
 Every session must be from the same camera setup as the calibration clip (the cameras' T_world_cam from
 scene_calib.py put every tag observation into the table frame), so sessions seen by different cameras can be
@@ -22,8 +22,10 @@ Scale check: the robot's motions are metric, so the fit is repeated with a free 
 translations (T_world_cam). s far from 1 means the calibration board's square size was off: rerun
 scene_calib.py with --square-mm <square * s> (needs a known tag size: measure the printed tag, --tag-mm).
 
-Writes T_base_world (4x4, table -> robot base, metres) and a "handeye" block (T_ee_tag, residuals, scale
-check, sessions) into calib.json. Re-running scene_calib.py rewrites calib.json: run this again after it.
+Writes world_base_calib.json next to the calibration's cam_world_calib.json: T_base_world (4x4, table -> robot
+base, metres), a "handeye" block (T_ee_tag, residuals, scale check, sessions) and the sha256 of the camera-world
+file it was solved against. Re-running scene_calib.py changes that file, and the old world_base_calib.json is
+then refused when loaded: run this again after it.
 """
 import argparse
 import json
@@ -36,7 +38,7 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
 from aina.geometry import inv
-from aina.scene_io import find_calib, load_calib
+from aina.scene_io import calib_file, file_sha256, find_calib, load_calib, world_base_file
 
 MIN_FRAMES = 3          # of the frames_per_pose frames, the tag must be found in at least this many
 
@@ -198,7 +200,8 @@ def solve(obs, cams, T_world_cam, obj, mounts, fit_scale=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("sessions", nargs="+", help="hand-eye capture folders (session.json + poses.json)")
-    ap.add_argument("--calib", default=None, help="calib.json (default: the same day's calibration clip)")
+    ap.add_argument("--calib", default=None,
+                    help="calibration clip folder or its cam_world_calib.json (default: the same day's calibration clip)")
     ap.add_argument("--tag-mm", type=float, default=None,
                     help="printed tag size, black square edge (default: from the session note, else 80)")
     ap.add_argument("--tag-id", type=int, default=0)
@@ -208,13 +211,13 @@ def main():
     ap.add_argument("--max-pos-mm", type=float, default=15.0,
                     help="drop observations whose camera/robot tag position gap exceeds this after a first fit, "
                          "then refit (default 15)")
-    ap.add_argument("--dry-run", action="store_true", help="do not write calib.json")
+    ap.add_argument("--dry-run", action="store_true", help="do not write world_base_calib.json")
     args = ap.parse_args()
 
-    calib_path = args.calib or find_calib(args.sessions[0])
+    calib_path = calib_file(args.calib) if args.calib else find_calib(args.sessions[0])
     if calib_path is None:
         sys.exit("no calibration found (a solved calib* clip of the same day next to the sessions): pass --calib")
-    calib = load_calib(calib_path)
+    calib = load_calib(calib_path, with_base=False)
     cams = {c: CamModel(v["K"], v["dist"]) for c, v in calib["cameras"].items()}
     T_world_cam = {c: v["T_world_cam"] for c, v in calib["cameras"].items()}
     print(f"calibration: {calib_path}")
@@ -294,10 +297,13 @@ def main():
 
     if args.dry_run:
         return
-    with open(calib_path) as f:
-        cj = json.load(f)
-    cj["T_base_world"] = X_base_world.tolist()
-    cj["handeye"] = {
+    out_path = world_base_file(calib_path)
+    wb = {
+        "cam_world_calib": os.path.basename(calib_path),
+        "cam_world_sha256": file_sha256(calib_path),
+        "T_base_world": X_base_world.tolist(),
+    }
+    wb["handeye"] = {
         "base_frame": sorted(f for f in frame_ids if f),
         "sessions": [os.path.basename(os.path.normpath(s)) for s in sessions],
         "tag": {"dictionary": args.dictionary, "id": args.tag_id, "size_mm": tag_mm},
@@ -305,9 +311,9 @@ def main():
         "residuals": summ, "residuals_by_session": by_session, "per_observation": rows,
         "scale_check": {"s": round(s, 5), "square_mm_implied": round(sq * s, 3), "residuals": summ_s},
     }
-    with open(calib_path, "w") as f:
-        json.dump(cj, f, indent=1)
-    print(f"wrote T_base_world into {calib_path}")
+    with open(out_path, "w") as f:
+        json.dump(wb, f, indent=1)
+    print(f"wrote {out_path}")
 
 
 if __name__ == "__main__":
