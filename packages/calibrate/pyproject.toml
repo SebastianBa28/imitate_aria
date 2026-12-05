@@ -1,0 +1,15 @@
+[project]
+name = "imitate-calibrate"
+version = "0.1.0"
+description = "Live station calibration: cameras -> table (ChArUco) and table -> robot base (hand-eye)"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy"]   # + opencv, depthai, rclpy and imitate-deploy from the deploy pixi env
+
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# flat layout: this folder is the `calibrate` package itself
+packages = ["calibrate"]
+package-dir = {"calibrate" = "."}

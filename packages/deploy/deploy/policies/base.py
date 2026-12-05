@@ -14,7 +14,7 @@ class ObjectPoints:
 @dataclass
 class Observation:
     t: float                       # seconds, ROS clock
-    hand_q: np.ndarray             # (17,) rad, imitate_common.hand.JOINT_NAMES order
+    hand_q: np.ndarray             # (17,) rad, kinematics.hand.JOINT_NAMES order
     arm_pos: np.ndarray | None     # (3,) m in ARM_FRAME, None if the arm is not used
     arm_quat: np.ndarray | None    # (4,) x, y, z, w
     objects: ObjectPoints | None = None          # from tracker_node, only if Policy.needs_object_points

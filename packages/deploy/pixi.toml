@@ -23,10 +23,12 @@ ros-jazzy-ros-base = "*"        # rclpy, launch, ros2 CLI, common_interfaces, ro
 numpy = "*"
 pyyaml = "*"
 opencv = "*"
+scipy = "*"                     # packages/calibrate solvers
 
 [pypi-dependencies]
-imitate-common = { path = "../common", editable = true }
+imitate-kinematics = { path = "../kinematics", editable = true }
 imitate-deploy = { path = ".", editable = true }
+imitate-calibrate = { path = "../calibrate", editable = true }
 
 # --- hardware drivers: only on the robot machine -------------------------------------------
 [feature.hw.dependencies]
@@ -51,6 +53,11 @@ pillow = "*"
 torch = { version = ">=2.7", index = "https://download.pytorch.org/whl/cu128" }
 torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu128" }
 transformers = ">=4.56"   # Grounding DINO + SAM 2 (Sam2Model); weights in the HF cache
+
+[feature.hw.tasks]
+# live calibration (packages/calibrate): opens the OAKs itself, so stop oak_node first
+calib-cams = "python -m calibrate.cams"
+calib-handeye = { cmd = "python -m calibrate.handeye", env = { ROS_DOMAIN_ID = "7" } }   # listens to the arm pose
 
 [feature.vision.tasks]
 real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }

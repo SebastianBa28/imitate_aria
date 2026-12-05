@@ -14,7 +14,7 @@ weights/
 # anchored: a bare "data/" would also ignore the packages/data/ code folder
 packages/data/data/
 *.vrs
-# recordings (Aria, OAK frames): never tracked. The station's camera calibration is in packages/deploy/config/cameras/
+# recordings (Aria, OAK frames): never tracked. The station's camera calibration is in packages/deploy/config/
 raw_data/
 output/
 *.npz
@@ -45,6 +45,10 @@ third_party/
 # local LeRobot datasets built by packages/data/log.py
 datasets/
 
+
+# ORCA calibration, written by orca_core next to packages/deploy/config/orca_config.yaml; specific to one
+# physical hand, back it up outside git
+packages/deploy/config/calibration*.yaml
 
 # robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
 .pixi/

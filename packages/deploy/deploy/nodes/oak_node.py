@@ -21,7 +21,7 @@ from sensor_msgs.msg import CameraInfo, Image
 from deploy import config as cfg
 from deploy.hw.oak import OakCamera, assign, check_size, connected_mxids
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, camera_info_msg, image_msg
-from imitate_common import contract
+from kinematics import contract
 
 
 class OakNode(Node):

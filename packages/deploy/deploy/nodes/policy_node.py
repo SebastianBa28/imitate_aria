@@ -2,11 +2,10 @@
 
 Commands (std_msgs/String on POLICY_COMMAND): start, stop, reset, home. While running, every action goes to
 HAND_COMMAND / ARM_POSE_CMD (there is no preview mode: start moves the robot).
-Safety, applied to every action: hand targets clamped to the ROMs and stepped by at most hand.max_step_deg per
-tick from the last target; arm targets clipped to arm.workspace, stepped by arm.max_step_m / max_step_deg per
-tick, and never more than arm.max_lead_m ahead of the measured pose (a stalled or lagging arm cannot wind up
-commands, as in rwr_system's arm init). Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or
-the arm reports its pose in a frame other than ARM_FRAME. Stale observations (older than *.stale_s; object
+Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
+clipped to arm.workspace. There is no step or lead limit: a far target is sent in one command.
+Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
+than ARM_FRAME. Stale observations (older than *.stale_s; object
 points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
 
     python -m deploy.nodes.policy_node
@@ -23,8 +22,8 @@ from std_msgs.msg import String
 from deploy import config as cfg
 from deploy.policies.base import ObjectPoints, Observation
 from deploy.ros_util import joint_state_msg, points_from_msg, pose_from_msg, pose_msg, stamp_to_sec
-from imitate_common import contract, hand
-from imitate_common.transforms import quat_normalize, step_pose
+from kinematics import contract, hand
+from kinematics.transforms import quat_normalize
 
 
 def load_policy(conf):
@@ -39,15 +38,11 @@ class PolicyNode(Node):
         pc, ac = self.conf["policy"], self.conf["arm"]
         self.policy = load_policy(self.conf)
         self.uses_arm = bool(pc.get("uses_arm", True))
-        hs = self.conf["hand"].get("max_step_deg")
-        self.hand_step = None if hs is None else np.deg2rad(hs)  # None: no per-tick limit
-        self.arm_step_m, self.arm_step_rad = ac["max_step_m"], np.deg2rad(ac["max_step_deg"])
         ws = ac["workspace"]
         self.ws_lo = np.array([ws["x"][0], ws["y"][0], ws["z"][0]])
         self.ws_hi = np.array([ws["x"][1], ws["y"][1], ws["z"][1]])
         self.home = None if ac.get("home") is None else np.asarray(ac["home"], dtype=np.float64)
         self.hand_stale, self.arm_stale = pc["stale_s"], ac["stale_s"]
-        self.arm_max_lead = ac.get("max_lead_m", 0.02)
         self.arm_frame = None
 
         self.status = "idle"
@@ -172,16 +167,10 @@ class PolicyNode(Node):
             arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
 
         if hand_t is not None:
-            raw = np.asarray(hand_t, dtype=np.float64)
-            self.last_hand = hand.step_limit(self.last_hand, hand.clamp_rad(raw), self.hand_step)
+            self.last_hand = hand.clamp_rad(np.asarray(hand_t, dtype=np.float64))
         if arm_t is not None and self.last_arm is not None:
-            target = np.clip(np.asarray(arm_t[0], dtype=np.float64), self.ws_lo, self.ws_hi)
-            pos, quat = step_pose(*self.last_arm, target, quat_normalize(arm_t[1]), self.arm_step_m, self.arm_step_rad)
-            lead = pos - self.arm[0]   # no wind-up: stay within max_lead of where the arm actually is
-            dist = float(np.linalg.norm(lead))
-            if dist > self.arm_max_lead:
-                pos = self.arm[0] + lead * (self.arm_max_lead / dist)
-            self.last_arm = (pos, quat)
+            pos = np.clip(np.asarray(arm_t[0], dtype=np.float64), self.ws_lo, self.ws_hi)
+            self.last_arm = (pos, quat_normalize(arm_t[1]))
 
         stamp = self.get_clock().now().to_msg()
         self.hand_cmd_pub.publish(joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand))

@@ -48,22 +48,3 @@ class Joint:
 
 def load_joints(urdf_path):
     return [Joint(el) for el in ET.parse(urdf_path).getroot().iter("joint")]
-
-
-def chain(joints, base, tip):
-    """Joints from link `base` down to link `tip`, in order."""
-    by_child = {j.child: j for j in joints}
-    out, link = [], tip
-    while link != base:
-        if link not in by_child:
-            raise ValueError(f"{tip} is not below {base} in the URDF")
-        j = by_child[link]
-        out.append(j)
-        link = j.parent
-    return out[::-1]
-
-
-def chain_json(joints):
-    """A chain for the dashboard (FK in the browser): [{name, type, origin (4x4 rows), axis}]."""
-    return [{"name": j.name, "type": j.type, "origin": np.round(j.origin, 9).tolist(), "axis": j.axis.tolist()}
-            for j in joints]

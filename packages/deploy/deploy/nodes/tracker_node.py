@@ -27,7 +27,7 @@ from deploy import config as cfg
 from deploy.ros_util import SENSOR_QOS, image_to_numpy, points_msg, stamp_to_sec
 from deploy.vision.camera_model import load_cameras
 from deploy.vision.stream import StreamingObjectTracker
-from imitate_common import contract
+from kinematics import contract
 
 
 class TrackerNode(Node):

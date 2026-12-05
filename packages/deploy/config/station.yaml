@@ -2,29 +2,24 @@
 # Paths are relative to packages/deploy/. Override the whole file with IMITATE_DEPLOY_CONFIG=/path.yaml
 
 hand:
-  config_dir: config/orca           # orca_core config.yaml; calibration.yaml is written next to it
+  config: config/orca_config.yaml   # orca_core config; orca_core writes calibration.yaml next to it (gitignored)
   state_hz: 100
-  max_step_deg: null                # largest change per command, per joint (deg); null = commands go straight
-                                    # to the motors, as in rwr_system (current-based position mode limits force)
 
 arm:
-  # every policy arm target is clipped to this box (m, in ARM_FRAME) and stepped from the last target
+  # every policy arm target is clipped to this box (m, in ARM_FRAME); no step or lead limit
   workspace: {x: [0.25, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}
-  max_step_m: 0.01                  # per policy tick
-  max_step_deg: 3.0                 # per policy tick
   home: null                        # [x, y, z, qx, qy, qz, qw]: set to a pose checked at this station
                                     # (rwr_system's right-arm start: [0.45, 0.0, 0.2, 1, 0, 0, 0], gripper down)
   stale_s: 0.2                      # policy stops if the arm pose is older than this
-  max_lead_m: 0.02                  # live: a command is never further than this from the measured pose
   # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg)]: 8 mm adapter plate (CAD),
-  # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). imitate_common.hand_points.flange_to_palm
+  # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). kinematics.hand_points.flange_to_palm
   T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
 
 cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
   # Both split from raw_data/scene/calib_dec1/calib.json (aina branch scripts); recopy after recalibrating.
-  cam_world_calib: config/cameras/cam_world_calib.json    # scene_calib.py (ChArUco board on the table): per camera
-                                                          # T_world_cam, K, distortion, depth correction
-  world_base_calib: config/cameras/world_base_calib.json  # scene_handeye.py (AprilTag on the flange): T_base_world
+  cam_world_calib: config/cam_world_calib.json    # scene_calib.py (ChArUco board on the table): per camera
+                                                  # T_world_cam, K, distortion, depth correction
+  world_base_calib: config/world_base_calib.json  # scene_handeye.py (AprilTag on the flange): T_base_world
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
   mxid: {oak: "18443010011AAA0F00", oak_1: "19443010914B9A2E00"}
@@ -64,7 +59,6 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
 policy:
   hz: 10
   plugin: deploy.policies.point_track:PointTrackPolicy   # module:Class implementing deploy.policies.base.Policy
-                                                         # (deploy.policies.demo:DemoPolicy: no model, no tracker)
   checkpoint: checkpoints/policy_best.pt   # train.py state_dict (origin/imitation_learning_force, Dec 1: robot
                                            # frame, no normalisation, 8 keypoints); checkpoints/ is gitignored
   uses_arm: true

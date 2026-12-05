@@ -1,7 +1,7 @@
 """The trained point-track policy as a policy_node plugin.
 
 Each tick (policy.hz, 10 = the rate the training data was tracked at):
-  robot keypoints   = arm pose + measured joints -> FK (imitate_common.hand_points.RobotHand.keypoints), in the
+  robot keypoints   = arm pose + measured joints -> FK (kinematics.hand_points.RobotHand.keypoints), in the
                       robot base frame, optionally sized like a human hand (policy.hand_scale)
   object points     = tracker_node's fused points (Observation.objects), the slots picked at Start, missing
                       ones forward-filled with their last position (as in training's clean())
@@ -22,8 +22,8 @@ import numpy as np
 
 from deploy.policies.base import Action, Policy
 from deploy.policies.chunking import TemporalEnsembler
-from imitate_common.hand_ik import HandIK
-from imitate_common.hand_points import HandScaler, RobotHand, transform_points
+from kinematics.hand_ik import HandIK
+from kinematics.hand_points import HandScaler, RobotHand, transform_points
 
 
 class PointTrackPolicy(Policy):
