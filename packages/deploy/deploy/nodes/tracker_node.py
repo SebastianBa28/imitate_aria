@@ -42,6 +42,7 @@ class TrackerNode(Node):
         tc, sc, qc, fc = vc.get("tracker") or {}, vc.get("segment") or {}, vc.get("queries") or {}, vc.get("fusion") or {}
         self.period = 1.0 / float(tc.get("fps", 10))
         self.lost_s = float(vc.get("lost_s", 2.0))
+        self.stall_s = 1.0            # a camera without a new frame for this long is left out of the lockstep
         self.prompts = list(vc["prompts"])
         device = vc.get("device", "cuda")
 
@@ -126,17 +127,28 @@ class TrackerNode(Node):
             if not self.tracker.tracking:
                 time.sleep(0.02)
                 continue
-            did = False
-            for c in self.names:
-                f = self.frame(c)
-                if f is None or f[0] - self.last_done[c] < self.period * 0.9:
-                    continue
+            # Lockstep: one tick = the newest frame of EVERY tracking camera, grabbed together, then one fused
+            # output. All trackers then have the same push count since init, so their CoTracker windows commit on
+            # the same tick and output() fuses estimates of the same instant. (Updating and publishing camera by
+            # camera made the other camera's estimate ~0.25 s (one window call) older than fusion.max_dt_s: every
+            # output came from one camera only, alternating, and points jumped between the two cameras' depth.)
+            cams = [c for c in self.names if c in self.tracker.trackers]
+            frames = {c: self.frame(c) for c in cams}
+            now = time.time()
+            ready = {c: f for c, f in frames.items() if f is not None and f[0] - self.last_done[c] >= self.period * 0.9}
+            # a camera that stopped sending frames must not stall the others (it falls out of lockstep)
+            waiting = [c for c in cams if c not in ready and now - self.last_done[c] < self.stall_s]
+            if not ready or waiting:
+                time.sleep(0.005)
+                continue
+            for c in cams:
+                if c not in ready and self.last_done[c] > 0:
+                    self.get_logger().warning(f"{c}: no new frame for {self.stall_s:.0f} s, tracking without it",
+                                              throttle_duration_sec=5.0)
+            for c, f in ready.items():
                 self.last_done[c] = f[0]
                 self.tracker.update(c, f[1], f[2], f[0])
-                did = True
-                self.publish()
-            if not did:
-                time.sleep(0.005)
+            self.publish()
 
     def do_init(self):
         self.set_status("initializing", "segmenting")
