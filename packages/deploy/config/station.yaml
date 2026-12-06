@@ -43,7 +43,9 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
   tracker:
     hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main   # local CoTracker code + scaled_online.pth
-    fps: 10                         # frames tracked per camera per second (the training data: 10)
+    fps: 30                         # frames tracked per camera per second (the training data: 10)
+    max_lag_s: 0.6                  # the worker may fall this far behind the newest frame (catching up on frames
+                                    # missed during a window call) before ticks are dropped (deploy/vision/schedule.py)
     max_side: 512
     amp: bf16                       # bf16 | fp16 | none
     speculative_every: 0            # extra estimates every n frames between windows (0 = one per 8 frames);
