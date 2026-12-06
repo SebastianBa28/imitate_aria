@@ -2,14 +2,17 @@
 # Paths are relative to packages/deploy/. Override the whole file with IMITATE_DEPLOY_CONFIG=/path.yaml
 
 hand:
-  config: config/orca_config.yaml   # orca_core config; orca_core writes calibration.yaml next to it (gitignored)
+  config: config/orca/config.yaml   # orca_core config (must be named config.yaml); orca_core reads/writes
+                                    # calibration.yaml next to it (gitignored, back it up outside git)
   state_hz: 100
 
 arm:
   # every policy arm target is clipped to this box (m, in ARM_FRAME); no step or lead limit
-  workspace: {x: [0.25, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}
-  home: null                        # [x, y, z, qx, qy, qz, qw]: set to a pose checked at this station
-                                    # (rwr_system's right-arm start: [0.45, 0.0, 0.2, 1, 0, 0, 0], gripper down)
+  workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
+  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Measured at the robot 2026-12-06 (arm joints
+  # [-80.1, -40.4, 0.3, -145.8, 20.0, 108.5, 50.2] deg: elbow 23 deg from the -169 deg where the MPC stopped it;
+  # ORCA wrist -63 deg, palm 26 deg fingertips-down). Previous home (elbow -159.7): [0.1088, -0.2052, 0.5106, ...].
+  home: [0.0857, -0.3351, 0.5074, -0.3689, 0.9143, -0.0689, 0.1525]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg)]: 8 mm adapter plate (CAD),
   # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). kinematics.hand_points.flange_to_palm
@@ -32,7 +35,7 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
 vision:                             # object tracker (deploy/nodes/tracker_node.py, pixi `station` env, GPU)
   enabled: true                     # true: the `real` launch also starts tracker_node (tracker:= overrides)
   device: cuda
-  cameras: [oak, oak_1]             # [oak] = single-view mode (closer to the egocentric training data)
+  cameras: [oak]             # [oak] = single-view mode (closer to the egocentric training data)
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
   n_points: [250, 450]              # slots per object, as in the dataset (dataset_io.place_points)
   segment:
@@ -43,7 +46,7 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
   tracker:
     hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main   # local CoTracker code + scaled_online.pth
-    fps: 30                         # frames tracked per camera per second (the training data: 10)
+    fps: 10                         # frames tracked per camera per second (the training data: 10)
     max_lag_s: 0.6                  # the worker may fall this far behind the newest frame (catching up on frames
                                     # missed during a window call) before ticks are dropped (deploy/vision/schedule.py)
     max_side: 512
@@ -81,5 +84,6 @@ policy:
     allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
   min_valid: [30, 50]               # Start refuses with fewer tracked points per object
   hand_scale: {s_palm: 1.0, s_finger: [1.0, 1.0, 1.0, 1.0, 1.0]}   # human hand = ORCA x scale (1 = same size)
-  retarget: {wrist_deg: 0.0, ik_posture_weight: 0.0}                  # ORCA wrist angle commanded; HandIK posture cost
+  retarget: {wrist_deg: -65.0, ik_posture_weight: 0.0}                # ORCA wrist held for a level palm (takes pitch first,
+                                                                      # arm the rest; RobotHand.solve); HandIK posture cost
   chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.1}                    # chunk blending (deploy/policies/chunking.py)

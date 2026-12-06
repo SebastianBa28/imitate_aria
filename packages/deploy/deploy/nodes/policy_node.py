@@ -1,7 +1,10 @@
 """Runs a policy at policy.hz and is the only node that sends policy commands to the robot.
 
-Commands (std_msgs/String on POLICY_COMMAND): start, stop, reset, home. While running, every action goes to
-HAND_COMMAND / ARM_POSE_CMD (there is no preview mode: start moves the robot).
+Commands (std_msgs/String on POLICY_COMMAND): start, preview, stop, reset, home. While running, every action goes to
+HAND_COMMAND / ARM_POSE_CMD (start moves the robot). preview runs the policy the same way on the measured state
+but sends nothing to the robot (no arm controller needed): watch its output with tools/check_frames.py.
+While running or previewing, every tick is published on POLICY_DEBUG (JSON: the policy's prediction and target,
+the flange command after the workspace clip, its step from the measured flange; publish_debug).
 Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
 clipped to arm.workspace. There is no step or lead limit: a far target is sent in one command.
 Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
@@ -11,6 +14,8 @@ points: vision.stale_s, when the policy needs them) or a policy exception stop t
     python -m deploy.nodes.policy_node
 """
 import importlib
+import json
+import time
 
 import numpy as np
 import rclpy
@@ -23,7 +28,7 @@ from deploy import config as cfg
 from deploy.policies.base import ObjectPoints, Observation
 from deploy.ros_util import joint_state_msg, points_from_msg, pose_from_msg, pose_msg, stamp_to_sec
 from kinematics import contract, hand
-from kinematics.transforms import quat_normalize
+from kinematics.transforms import quat_normalize, quat_to_matrix
 
 
 def load_policy(conf):
@@ -60,6 +65,7 @@ class PolicyNode(Node):
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
         self.hand_cmd_pub = self.create_publisher(JointState, contract.HAND_COMMAND, 10)
         self.arm_cmd_pub = self.create_publisher(PoseStamped, contract.ARM_POSE_CMD, 10)
+        self.debug_pub = self.create_publisher(String, contract.POLICY_DEBUG, 10)
         self.create_timer(1.0 / pc["hz"], self.tick)
         self.get_logger().info(f"policy {pc['plugin']} at {pc['hz']} Hz, idle")
 
@@ -127,20 +133,20 @@ class PolicyNode(Node):
         if cmd in ("stop", "reset"):
             self.status = "idle"
             return True, ""
-        if cmd in ("start", "home"):
+        if cmd in ("start", "preview", "home"):
             if self.status not in ("idle", "fault"):
                 return False, f"already {self.status}"
-            reason = self.stale_reason() or self.arm_controller_reason()
+            reason = self.stale_reason() or (None if cmd == "preview" else self.arm_controller_reason())
             if reason:
                 return False, reason
             self.last_hand = self.hand_q.copy()
             self.last_arm = (self.arm[0].copy(), self.arm[1].copy()) if self.uses_arm else None
-            if cmd == "start":
+            if cmd in ("start", "preview"):
                 try:
                     self.policy.reset(self.observation())
                 except Exception as e:
                     return False, f"policy reset failed: {e}"
-            self.status = "running" if cmd == "start" else "homing"
+            self.status = {"start": "running", "preview": "preview", "home": "homing"}[cmd]
             return True, ""
         return False, "unknown command"
 
@@ -150,13 +156,13 @@ class PolicyNode(Node):
 
     # --- loop -----------------------------------------------------------------------------
     def tick(self):
-        if self.status not in ("running", "homing"):
+        if self.status not in ("running", "preview", "homing"):
             return
         reason = self.stale_reason()
         if reason:
             return self.fault(reason)
 
-        if self.status == "running":
+        if self.status in ("running", "preview"):
             try:
                 action = self.policy.act(self.observation())
             except Exception as e:
@@ -172,6 +178,10 @@ class PolicyNode(Node):
             pos = np.clip(np.asarray(arm_t[0], dtype=np.float64), self.ws_lo, self.ws_hi)
             self.last_arm = (pos, quat_normalize(arm_t[1]))
 
+        if self.status in ("running", "preview"):
+            self.publish_debug(arm_t)
+        if self.status == "preview":
+            return                                       # nothing goes to the robot
         stamp = self.get_clock().now().to_msg()
         self.hand_cmd_pub.publish(joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand))
         if self.last_arm is not None:
@@ -183,6 +193,28 @@ class PolicyNode(Node):
             if done_hand and done_arm:
                 self.status = "idle"
                 self.get_logger().info("home: reached")
+
+
+    def publish_debug(self, arm_t):
+        """One JSON object per tick on POLICY_DEBUG: the policy's own debug dict (PointTrackPolicy: keypoints_now,
+        chunk, target, arm_pos/arm_quat before the clip, wrist_deg, tip_err_mm, infer_ms, n_obj_valid) + what this
+        node sends: cmd_pos/cmd_quat (after the workspace clip), clipped, step_mm/step_deg from the measured flange,
+        hand_q_cmd, obj_age_s."""
+        d = {"t": time.time(), "status": self.status}
+        for k, v in (getattr(self.policy, "debug", None) or {}).items():
+            d[k] = np.round(np.asarray(v, dtype=np.float64), 5).tolist() if np.ndim(v) else float(v)
+        if arm_t is not None and self.last_arm is not None:
+            pos, quat = self.last_arm
+            d["cmd_pos"], d["cmd_quat"] = np.round(pos, 5).tolist(), np.round(quat, 5).tolist()
+            d["clipped"] = bool(np.any(np.abs(pos - np.asarray(arm_t[0], dtype=np.float64)) > 1e-9))
+            R = quat_to_matrix(self.arm[1]).T @ quat_to_matrix(quat)
+            d["step_mm"] = float(1e3 * np.linalg.norm(pos - self.arm[0]))
+            d["step_deg"] = float(np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))))
+        if self.last_hand is not None:
+            d["hand_q_cmd"] = np.round(self.last_hand, 4).tolist()
+        if self.t_objects is not None:
+            d["obj_age_s"] = float(self.age(self.t_objects))
+        self.debug_pub.publish(String(data=json.dumps(d)))
 
 
 def main():

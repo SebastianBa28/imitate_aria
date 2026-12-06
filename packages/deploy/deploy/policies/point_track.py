@@ -7,8 +7,9 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       ones forward-filled with their last position (as in training's clean())
   model             = the last t_in ticks of both -> t_out future keypoints (deploy/policies/core.py)
   target            = the chunks of the last chunk.window_s blended at t + chunk.lookahead_s (chunking.py)
-  command           = keypoints -> palm pose (wrist + knuckles) -> flange pose through the hand mount, and
-                      fingertips -> HandIK in that palm frame (RobotHand.solve). 5-keypoint models keep the
+  command           = keypoints -> palm triangle (wrist + knuckles centroid) -> flange pose through the hand mount,
+                      the palm's pitch to the ORCA wrist first (held at retarget.wrist_deg, -65 = palm level), the arm
+                      the rest; fingertips -> HandIK in that palm frame (RobotHand.solve). 5-keypoint models keep the
                       current palm pose (the arm holds, only the fingers move).
 policy_node then applies its usual clamps and step limits.
 
@@ -16,6 +17,7 @@ The model's frame must be the robot base frame (a model trained on log.py --robo
 models were trained in an Aria world frame aligned to one reference episode: policy.model.frame must say
 "robot", and a fixed T_model_base can be given for experiments, but the per-episode alignment is not ported.
 """
+import time
 from collections import deque
 
 import numpy as np
@@ -59,12 +61,13 @@ class PointTrackPolicy(Policy):
         self.human_scale = not scaler.identity
         self.robot = RobotHand(conf["arm"]["T_flange_mount"], scaler=scaler,
                                ik=HandIK(posture_weight=rc.get("ik_posture_weight", 0.0)),
-                               wrist_q=np.deg2rad(rc.get("wrist_deg", 0.0)))
+                               wrist_q=np.deg2rad(rc.get("wrist_deg", -65.0)))
         cc = pc.get("chunk") or {}
         self.dt = 1.0 / float(pc["hz"])
         self.lookahead = float(cc.get("lookahead_s", self.dt))
         self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
         self.slots = None
+        self.debug = {}           # what the last act() computed (policy_node publishes it on POLICY_DEBUG)
 
     # --- helpers --------------------------------------------------------------------------
     def _keypoints(self, obs):
@@ -102,14 +105,21 @@ class PointTrackPolicy(Policy):
     def act(self, obs):
         if obs.objects is None:
             raise RuntimeError("object points missing")
-        self.hand_hist.append(self._keypoints(obs))
-        self.obj_hist.append(self._objects(obs)[0])
+        kp = self._keypoints(obs)
+        obj, n_valid = self._objects(obs)
+        self.hand_hist.append(kp)
+        self.obj_hist.append(obj)
+        t_pred = time.perf_counter()
         chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
+        infer_ms = 1e3 * (time.perf_counter() - t_pred)
         chunk = transform_points(self.T_base_model, chunk.reshape(-1, 3)).reshape(chunk.shape)
         self.ensembler.add(obs.t, chunk, self.dt)
         tau = obs.t + self.lookahead
         target = self.ensembler.query(tau)
         T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
-        pos, quat, q, _ = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm)
+        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm)
         self.q_cmd = q
+        self.debug = {"keypoints_now": transform_points(self.T_base_model, kp), "chunk": chunk, "target": target,
+                      "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
+                      "tip_err_mm": 1e3 * tip_err, "infer_ms": infer_ms, "n_obj_valid": n_valid}
         return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None)

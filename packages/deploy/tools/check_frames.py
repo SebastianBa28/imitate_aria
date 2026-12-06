@@ -13,6 +13,9 @@ If the transforms are right, the object dots sit on the objects in BOTH images, 
 the flange (the hand's mount) wherever the arm is. A wrong T_base_world shifts both the same way in both views;
 a wrong T_world_cam of one camera shows only in that camera.
 
+- while policy_node runs or previews (POLICY_DEBUG): the robot's current keypoints (white, wrist-knuckle triangle),
+  the policy's predicted chunk as a path per keypoint (fading: yellow = soon, purple = 3 s ahead), the blended
+  target keypoints (green) and the flange command as axes labelled "cmd" (next to the measured "ee").
 Text (window + terminal every 2 s): per object the number of valid slots, centroid, z range (the bottom should be
 near the table, z_table = world z 0 in the base frame), and the end effector's offset to each centroid (put the
 flange right above an object: dx, dy should be ~0). Quit with q in the window or q + Enter in the terminal.
@@ -26,13 +29,15 @@ import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from sensor_msgs.msg import Image, PointCloud2
+from sensor_msgs.msg import Image, JointState, PointCloud2
+from std_msgs.msg import String
 
 from calibrate import live
 from deploy import config as cfg
 from deploy.ros_util import SENSOR_QOS, image_to_numpy, points_from_msg, pose_from_msg, stamp_to_sec
 from deploy.vision.camera_model import load_cameras
-from kinematics import contract
+from kinematics import contract, hand
+from kinematics.hand_points import RobotHand
 
 COLOURS = [(0, 200, 255), (255, 120, 0), (0, 255, 0), (255, 0, 255)]   # BGR per obj_id
 SCALE = 0.75                                                           # display scale of each 960x540 view
@@ -49,11 +54,13 @@ class Listener(Node):
     def __init__(self, names):
         super().__init__("check_frames")
         self.lock = threading.Lock()
-        self.images, self.points, self.pose = {}, None, None
+        self.images, self.points, self.pose, self.policy, self.hand_q = {}, None, None, None, None
         for c in names:
             self.create_subscription(Image, contract.camera_color(c), self.on_image(c), SENSOR_QOS)
         self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_points, 5)
         self.create_subscription(PoseStamped, contract.ARM_POSE, self.on_pose, 10)
+        self.create_subscription(String, contract.POLICY_DEBUG, self.on_policy, 5)
+        self.create_subscription(JointState, contract.HAND_STATE, self.on_hand, 5)
 
     def on_image(self, cam):
         def cb(msg):
@@ -71,9 +78,19 @@ class Listener(Node):
         with self.lock:
             self.pose = (time.time(), msg.header.frame_id, p, q)
 
+    def on_policy(self, msg):
+        d = json.loads(msg.data)
+        with self.lock:
+            self.policy = (time.time(), d)
+
+    def on_hand(self, msg):
+        q = hand.reorder(msg.name, msg.position)
+        with self.lock:
+            self.hand_q = q
+
     def snapshot(self):
         with self.lock:
-            return dict(self.images), self.points, self.pose
+            return dict(self.images), self.points, self.pose, self.policy, self.hand_q
 
 
 def draw_points(img, cam, P, colour, r=2):
@@ -108,6 +125,72 @@ def draw_box(img, cam, ws, colour):
         for j in range(i + 1, 8):
             if np.sum(c[i] != c[j]) == 1:
                 draw_line(img, cam, c[i], c[j], colour)
+
+
+def draw_policy(img, cam, d):
+    """The policy's output (POLICY_DEBUG dict) in one camera view."""
+    if "chunk" in d:
+        C = np.asarray(d["chunk"])                      # (t_out, K, 3)
+        n = len(C)
+        for k in range(C.shape[1]):
+            uv = cam.project(cam.from_base(C[:, k])) * SCALE
+            for i in range(n - 1):
+                if np.isfinite(uv[i:i + 2]).all():
+                    a = i / max(1, n - 2)                # 0 = next tick, 1 = end of the chunk
+                    col = (int(255 * a), int(255 * (1 - a)), int(255 * (1 - a) + 128 * a))   # BGR yellow -> purple
+                    cv2.line(img, tuple(uv[i].astype(int)), tuple(uv[i + 1].astype(int)), col,
+                             2 if k >= 5 else 1, cv2.LINE_AA)
+    if "keypoints_now" in d:
+        P = np.asarray(d["keypoints_now"])
+        draw_points(img, cam, P, (255, 255, 255), 4)
+        if len(P) >= 8:
+            for a, b in ((5, 6), (6, 7), (7, 5)):
+                draw_line(img, cam, P[a], P[b], (255, 255, 255), 1)
+    if "target" in d:
+        draw_points(img, cam, np.asarray(d["target"]), (0, 255, 0), 4)
+    if "cmd_pos" in d:
+        draw_axes(img, cam, np.asarray(d["cmd_pos"]), quat_to_R(d["cmd_quat"]), 0.05, "cmd")
+
+
+def policy_lines(policy):
+    if policy is None:
+        return [f"no {contract.POLICY_DEBUG} (policy_node running? send preview on {contract.POLICY_COMMAND})"]
+    t_rx, d = policy
+    s = f"policy: {d.get('status')}, {time.time() - t_rx:.1f} s old"
+    if "infer_ms" in d:
+        s += f", inference {d['infer_ms']:.0f} ms, {d.get('n_obj_valid', 0):.0f} object slots valid"
+    if "obj_age_s" in d:
+        s += f", object points {d['obj_age_s']:.2f} s old"
+    lines = [s]
+    if "step_mm" in d:
+        s = (f"  flange command: step {d['step_mm']:.0f} mm / {d['step_deg']:.1f} deg from the measured flange"
+             + (", CLIPPED to arm.workspace" if d.get("clipped") else ""))
+        if "wrist_deg" in d:
+            s += f", ORCA wrist {d['wrist_deg']:+.0f} deg"
+        lines.append(s)
+    if "tip_err_mm" in d:
+        lines.append("  fingertip IK error (thumb..pinky) " + " ".join(f"{e:.0f}" for e in d["tip_err_mm"]) + " mm")
+    if "chunk" in d and "keypoints_now" in d:
+        C, P = np.asarray(d["chunk"]), np.asarray(d["keypoints_now"])
+        lines.append(f"  predicted wrist travel over the chunk {100 * np.linalg.norm(C[-1, 5] - P[5]):.1f} cm, "
+                     f"first step {1000 * np.linalg.norm(C[0, 5] - P[5]):.0f} mm")
+    return lines
+
+
+def start_lines(robot, pose, hand_q):
+    """How well the arm + ORCA pose matches what the policy's arm/wrist split expects at a start: the palm level with
+    the ORCA wrist at the held angle. A mismatch makes the first policy command rotate the flange by about that much."""
+    if pose is None or hand_q is None or np.isnan(hand_q).any():
+        return [f"start check: needs {contract.ARM_POSE} and {contract.HAND_STATE} (hand_node)"]
+    _, _, p, q = pose
+    T = robot.triangle_pose(robot.keypoints(p, q, hand_q, human=False))
+    pitch = np.degrees(robot.pitch_from_triangle(T))
+    w_meas = np.degrees(hand_q[robot.wrist_index])
+    w_split = np.degrees(robot.split_pitch(np.deg2rad(pitch))[0])
+    ok = abs(w_meas - w_split) < 5
+    return [f"start check: palm {pitch:+.0f} deg below level (fingertips down +), ORCA wrist {w_meas:+.0f} deg, the split "
+            f"wants {w_split:+.0f} deg -> {'OK' if ok else f'mismatch {w_split - w_meas:+.0f} deg: tilt the hand until the palm is level'}"
+            + f", palm at {np.round(T[:3, 3], 3).tolist()} m"]
 
 
 def summary(points, pose, prompts, z_table):
@@ -153,6 +236,7 @@ def main():
     T_base_world = np.array(json.loads(cfg.resolve(cc["world_base_calib"]).read_text())["T_base_world"])
     z_table = float(T_base_world[2, 3])        # world z = 0 (the table, board surface - z_mm) in the base frame
     prompts = list(vc["prompts"])
+    robot = RobotHand(conf["arm"]["T_flange_mount"], wrist_q=np.deg2rad(conf["policy"]["retarget"]["wrist_deg"]))
     ws = conf["arm"]["workspace"]
     for n, c in cams.items():
         print(f"{n}: camera at {np.round(c.T_base_cam[:3, 3], 3).tolist()} m in the base frame")
@@ -166,7 +250,7 @@ def main():
     W, H = int(size[0] * SCALE), int(size[1] * SCALE)
     try:
         while rclpy.ok():
-            images, points, pose = node.snapshot()
+            images, points, pose, policy, hand_q = node.snapshot()
             tiles = []
             for n in names:
                 msg = images.get(n)
@@ -189,10 +273,12 @@ def main():
                             draw_points(img, cam, P, COLOURS[int(k) % len(COLOURS)])
                 if pose is not None:
                     draw_axes(img, cam, pose[2], quat_to_R(pose[3]), 0.05, "ee")
+                if policy is not None and time.time() - policy[0] < 2.0:
+                    draw_policy(img, cam, policy[1])
                 cv2.putText(img, n, (15, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
                 tiles.append(img)
             view = np.hstack(tiles)
-            lines = summary(points, pose, prompts, z_table)
+            lines = summary(points, pose, prompts, z_table) + start_lines(robot, pose, hand_q) + policy_lines(policy)
             band = np.zeros((22 * len(lines) + 12, view.shape[1], 3), np.uint8)
             for i, s in enumerate(lines):
                 cv2.putText(band, s, (10, 22 * (i + 1)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1,
