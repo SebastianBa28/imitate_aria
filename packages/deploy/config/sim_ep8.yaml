@@ -1,0 +1,8 @@
+# Start of episode 8 (frame 0), written by packages/sim/episode_start.py: objects where they were,
+# the palm triangle where the human hand started. Merged over config/sim.yaml by the sim-ours / sim-aina tasks.
+sim:
+  palm_start: [0.1207, -0.0327, 0.1138]
+  palm_start_quat: [-0.40386, 0.4484, -0.49626, 0.62415]   # x, y, z, w
+  objects:                          # vision.prompts order (cube, box)
+    - {xy: [0.3227, 0.1107], yaw: -170.5}
+    - {xy: [0.5482, -0.004], yaw: 70.2}

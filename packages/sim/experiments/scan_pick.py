@@ -7,12 +7,16 @@ sim's default start.
     uv run python packages/sim/experiments/scan_pick.py aina all --chunk crossfade --seconds 40
     uv run python packages/sim/experiments/scan_pick.py ours ep300 --episodes all --chunk long   # training vs held-out
     uv run python packages/sim/experiments/scan_pick.py aina ep200 --episodes all --hand-start near  # same objects, near hand
+    uv run python packages/sim/experiments/scan_pick.py aina ep200 --episodes all --camera back       # points from a camera
+    uv run python packages/sim/experiments/scan_pick.py aina ep200 --camera 0.6,0.5,0.6,0.5,0,60     # x,y,z,aim x,aim y,FOV
 
 Per run: the closest the grasp point came to the cube, whether the grasp triggered, whether the cube was lifted
 (> 3 cm), whether it ended in the tray (centre inside the tray's walls, resting, after being held and lifted: a pushed
 cube does not count). The tray is enlarged to the real
 box's size here (half 0.15 x 0.13 x 0.05 m; the tracked box points span ~34 x 31 x 11 cm), the sim default is
 0.12 x 0.09 x 0.035.
+--camera: the object points come from a virtual camera (sim/camera.py; sampled like the station's tracker at each
+start, NaN while hidden) instead of every surface: a calibrated camera (back / side) or x,y,z,aim x,aim y,FOV.
 """
 import argparse
 import os
@@ -43,6 +47,8 @@ def main():
     ap.add_argument("--hand-start", choices=["demo", "near", "far"], default="demo",
                     help="the demo's own hand start, or one borrowed from a near/low (2-28) or far/high (29-53) training "
                          "demo with the most similar cube -> tray layout, moved with the cube")
+    ap.add_argument("--camera", help="object points from a virtual camera: back / side (the calibrated OAKs) or "
+                                     "x,y,z,aim_x,aim_y,hfov_deg (default: every surface, always seen)")
     ap.add_argument("-v", action="store_true", help="one entry per scene")
     a = ap.parse_args()
     os.chdir("packages/deploy")
@@ -69,6 +75,13 @@ def main():
     objects = [dict(DEFAULTS["objects"][0]), dict(DEFAULTS["objects"][1], half=TRAY_HALF)]
     st = SimStation(conf, sim_conf={"objects": objects, "floating": True})
     m, d = st.m, st.d
+    if a.camera:
+        from sim.camera import SimCamera, calib_presets
+
+        presets = {k.split()[0].lower(): v for k, v in calib_presets(conf, st.info["z_table"]).items()}
+        c = presets.get(a.camera.lower()) or [float(v) for v in a.camera.split(",")]
+        st.set_camera(SimCamera(c[:3], c[3:5], c[5], st.info["z_table"]))
+        print(f"camera at {np.round(c[:3], 3).tolist()}, aim {np.round(c[3:5], 3).tolist()}, FOV {c[5]:.0f} deg")
 
     # scenes: (name, [(x, y, yaw deg) cube, tray], palm triangle pose 4x4)
     scenes = []
@@ -119,7 +132,7 @@ def main():
     for name in names:
         conf["policy"]["checkpoint"] = cfg.checkpoint_path(name, conf)
         pol = PalmTrackPolicy(cfg.resolve(conf["policy"]["checkpoint"]), conf)
-        t0, rows = time.time(), []
+        t0, rows, seen = time.time(), [], []
         for scene, objs, T in scenes:
             wrist = ph.split_pitch(ph.pitch_from_triangle(T))[0]
             q = OPEN.copy()
@@ -128,6 +141,9 @@ def main():
             place(objs)
             st.sticky = True
             st.step(0.3)
+            if st.camera is not None:                                      # the tracker's init at each start
+                rep = st.sample_camera()
+                seen.append([o["sampled"] for o in rep["objects"]])
             pol.reset(st.observation())
             gap, grasped, lift, held = 9.0, False, 0.0, 0.0
             for _ in range(int(a.seconds * 10)):
@@ -143,7 +159,8 @@ def main():
             (cube, _), (tray_pos, tray_quat) = st.object_poses()
             ok = in_tray(cube, tray_pos, tray_quat) and st.held is None and held > 0 and lift > 0.03   # carried, not pushed
             rows.append((scene, gap, grasped, held, lift, ok))
-        print(f"{name} [{time.time() - t0:.0f} s]")
+        print(f"{name} [{time.time() - t0:.0f} s]" + (f", camera slots sampled (median): cube {np.median([v[0] for v in seen]):.0f}"
+                                                       f", tray {np.median([v[1] for v in seen]):.0f}" if seen else ""))
         groups_by_start = {"near/low demos 2-28": lambda n: n.startswith("ep") and int(n[2:].rstrip("*")) <= 28,
                            "far/high demos 29-53": lambda n: n.startswith("ep") and int(n[2:].rstrip("*")) > 28}
         groups = {"default": lambda n: n == "default", "training": lambda n: n.startswith("ep") and "*" not in n,

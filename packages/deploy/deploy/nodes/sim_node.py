@@ -8,7 +8,10 @@ Replaces, with the same topics, rates and message types:
   /sim/recover) only with station.yaml sim.reflexes: true.
 - hand_node: subscribes HAND_COMMAND, publishes HAND_STATE (hand.state_hz), services HAND_ESTOP / HAND_TORQUE
   (torque off = the servos go limp and commands are dropped; torque on = hold the current pose, as rwr_system does).
-- tracker_node (sim:objects): OBJECT_POINTS with the ground-truth points of the sim's objects.
+- tracker_node (sim:objects): OBJECT_POINTS with the ground-truth points of the sim's objects: on every surface,
+  always seen, or (sim.camera.enabled, or the setup window's camera) the points a virtual camera sees, sampled like
+  the tracker samples them and NaN while hidden (packages/sim/sim/camera.py). /sim/camera (JSON {"on", "pos",
+  "target", "hfov_deg"}, the setup window) moves it and samples again, as the tracker's init does.
 
 Extra: /sim/state (latched JSON: reflex, contacts), services /sim/recover and /sim/reset (std_srvs/Trigger). The
 viewer draws the policy's keypoint targets (POLICY_KEYPOINTS: green fingertips, blue wrist/knuckles).
@@ -43,7 +46,7 @@ if str(SIM_ROOT) not in sys.path:
     sys.path.insert(0, str(SIM_ROOT))
 from sim.robot import SimStation  # noqa: E402
 
-from deploy.sim_controls import OBJECTS_TOPIC, SETUP_TOPIC, palm_rotation, palm_rpy  # noqa: E402
+from deploy.sim_controls import CAMERA_TOPIC, OBJECTS_TOPIC, SETUP_TOPIC, palm_rotation, palm_rpy  # noqa: E402
 
 
 class SimNode(Node):
@@ -65,6 +68,9 @@ class SimNode(Node):
         self.objects = objects and len(self.station.obj_bodies) > 0
         self.station.reflexes = bool((self.conf.get("sim") or {}).get("reflexes", False))
         self.obj_names = list((self.conf.get("vision") or {}).get("prompts") or [])
+        from sim.camera import SimCamera
+        self.camera = SimCamera.from_conf(self.conf, self.station.info["z_table"])
+        self.camera_msg = "off: points on every surface"
         self.touching = set()
         self.off_since = None
         self.start_q = self._start_posture()
@@ -79,6 +85,7 @@ class SimNode(Node):
         self.hand_on = True
         self.last_state = None
         self.reanchor = False      # reset moved the sim clock: re-sync it with the wall clock
+        self._cam_pts = (0.0, None)   # (time, points) the viewer draws
 
         self.hand_pub = self.create_publisher(JointState, contract.HAND_STATE, 10)
         self.arm_pub = self.create_publisher(PoseStamped, contract.ARM_POSE, 10)
@@ -95,6 +102,10 @@ class SimNode(Node):
         self.create_service(Trigger, "/sim/reset", self.on_reset)
         self.create_subscription(String, SETUP_TOPIC, self.on_setup, 10)
         self.create_subscription(String, OBJECTS_TOPIC, self.on_objects, 10)
+        self.create_subscription(String, CAMERA_TOPIC, self.on_camera, 10)
+        if self.objects and ((self.conf.get("sim") or {}).get("camera") or {}).get("enabled"):
+            self.station.set_camera(self.camera)
+            self.sample_camera()
         # (period s, publisher): driven from the physics loop on the wall clock, not ROS timers, which the busy
         # physics thread delays (policy_node faults on observations older than 0.2 s, as it should)
         self.schedule = [(1.0 / self.conf["hand"]["state_hz"], self.publish_hand),
@@ -201,6 +212,7 @@ class SimNode(Node):
             self._place_objects()
             self.reanchor = True
         self._set_hand_torque(True)
+        self.sample_camera()
         response.success, response.message = True, "reset to the start pose"
         return response
 
@@ -254,6 +266,38 @@ class SimNode(Node):
             self.obj_start = objs
             self._place_objects()
 
+    def on_camera(self, msg):
+        """/sim/camera (the setup window): {"on": bool, "pos": [x, y, z], "target": [x, y], "hfov_deg": f}; on = the
+        object points from that camera, sampled now from what it sees (the tracker's init)."""
+        try:
+            g = json.loads(msg.data)
+            if g.get("on"):
+                self.camera.set(g["pos"], g["target"], float(g["hfov_deg"]))
+        except Exception as e:
+            self.get_logger().error(f"/sim/camera: {e!r}")
+            return
+        with self.lock:
+            self.station.set_camera(self.camera if g.get("on") else None)
+        if g.get("on"):
+            self.sample_camera()
+        else:
+            self.camera_msg = "off: points on every surface"
+
+    def sample_camera(self):
+        """Sample the camera's slots from a copy of the scene (0.7 s of ray casting, outside the physics lock)."""
+        import copy
+
+        with self.lock:
+            if self.station.camera is None:
+                return
+            d = copy.copy(self.station.d)
+        rep = self.station.sample_camera(d=d)
+        self.camera_msg = (f"at {np.round(self.camera.pos, 2).tolist()}, aim {np.round(self.camera.target[:2], 2).tolist()}, "
+                           f"FOV {self.camera.hfov:.0f} deg: " +
+                           ", ".join(f"{(self.obj_names + ['?'] * 2)[k]} {o['sampled']}/{o['slots']} slots"
+                                     for k, o in enumerate(rep["objects"])))
+        self.get_logger().info(f"camera: {self.camera_msg}")
+
     def _place_objects(self):
         """Objects at self.obj_start (x, y, yaw deg), at rest on the table; nothing when unset. Under self.lock."""
         import mujoco
@@ -280,7 +324,10 @@ class SimNode(Node):
             objs.append([float(pos[0]), float(pos[1]), float(np.rad2deg(2 * np.arctan2(q[3], q[0])))])
         T = PalmTriangleHand.triangle_pose(st.keypoints())
         sc, mc = self.conf.get("sim") or {}, st.info["sim_conf"]
-        return {"objects": objs, "palm": [float(v) for v in T[:3, 3]], "rpy": palm_rpy(T[:3, :3]),
+        from sim.camera import calib_presets
+        camera = {"on": st.camera is not None, "params": self.camera.params(), "table_z": float(st.info["z_table"]),
+                  "presets": calib_presets(self.conf, st.info["z_table"])}
+        return {"objects": objs, "palm": [float(v) for v in T[:3, 3]], "rpy": palm_rpy(T[:3, :3]), "camera": camera,
                 "default_palm": list(sc.get("palm_start", [0.50, 0.0, 0.30])),
                 "default_rpy": list(sc.get("palm_start_rpy", [0.0, 0.0, 0.0])),
                 "table": {"size": list(mc["table"]["size"]), "center": list(mc["table"]["center"])},
@@ -360,7 +407,11 @@ class SimNode(Node):
     def publish_state(self):
         with self.lock:
             st = self.station
+            pts = st.object_points() if st.camera is not None else None
+            seen = (", seen now: " + ", ".join(f"{int(np.isfinite(pts.xyz[pts.obj_id == k]).all(1).sum())}"
+                                               for k in range(len(st.obj_bodies)))) if pts is not None else ""
             state = {"t": round(st.t, 2), "reflex": st.reflex, "hand_torque": self.hand_on, "setup": self.setup_msg,
+                     "camera": self.camera_msg + seen,
                      "contacts": sorted({f"{a} / {b}" for a, b in st.contacts}),
                      "self_contacts": sorted({f"{a} / {b}" for a, b in st.self_contacts})}
         if state["reflex"] and (self.last_state or {}).get("reflex") != state["reflex"]:
@@ -371,8 +422,15 @@ class SimNode(Node):
     def _draw_keypoints(self, viewer):
         import mujoco
 
+        from sim import camera as simcam
+
         scn, kp = viewer.user_scn, self.keypoints
         scn.ngeom = 0
+        st = self.station
+        if st.camera is not None:            # the camera, its view, the points it sees (published at 10 Hz)
+            if time.perf_counter() - self._cam_pts[0] > 0.1:
+                self._cam_pts = (time.perf_counter(), st.object_points().xyz)
+            simcam.draw(scn, st.camera, self._cam_pts[1], mujoco, st.obj_id)
         if kp is None:
             return
         for i, p in enumerate(kp):

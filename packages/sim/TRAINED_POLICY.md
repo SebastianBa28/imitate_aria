@@ -114,6 +114,31 @@ pixi run -e sim-policy ghost --chunk long --checkpoint ep100 --run
 Same window and flags as `hand` (no grasp checkbox). The objects never move (nothing can grasp them), so only the
 reach and the hand closing are meaningful. White dots = the plan being played.
 
+### Virtual camera (all three, and `scan_pick.py --camera`)
+
+By default the sim gives the policy points on **every surface** of the cube and tray, always seen. With the camera
+on, the points come from **one virtual depth camera** (`packages/sim/sim/camera.py`), the way the station's tracker
+gets them: it ray-casts the camera's depth and segmentation images, samples each object's slots inside its mask
+with the tracker's own `deploy/vision/queries.init_queries` (and its depth-window lift), and then each point is NaN
+in any tick where the camera cannot see it (out of the image, behind the hand, the other object or the object's own
+front side), as CoTracker's "not visible" makes it NaN on the robot. Points are re-sampled when the camera, the
+objects or the start change, and at Run (the tracker's init). Not modelled: lens distortion, depth noise, CoTracker
+drift, camera roll.
+
+- `hand` / `ghost` window: tick "points from the camera"; drag the purple square (camera) and cross (where it
+  aims, on the table) on the map; sliders for its height and horizontal field of view; presets "Back OAK" / "Side
+  OAK" = the calibrated station cameras (`config/cameras/calib.json`). The picture under the map is the camera's
+  view (yellow = the points the policy gets now); the status shows slots sampled / seen now.
+- `sim-ours` / `sim-aina` with `controls:=true`: the same in the "Sim setup" window (sliders for x, y, z, aim, FOV);
+  sent to sim_node on `/sim/camera`. The MuJoCo viewer draws the camera, its view and the points (cube yellow, tray
+  cyan). `sim.camera` in `config/sim.yaml` (`enabled`, `preset`, or `pos` / `target` / `hfov_deg`) sets the start.
+- Headless benchmark: `scan_pick.py ... --camera back|side|x,y,z,aim_x,aim_y,fov` (a value starting with `-` needs
+  `--camera=...`).
+
+First check (2026-12-07, AINA ep200, anchor, 30 s, episodes 5, 8, held-out 18, cube into the tray): every surface
+3/3; Back OAK 0/3 (3-10 cm closest); Side OAK 1/3; a head-like camera behind the robot (-0.15, 0, 0.65) aiming at
+(0.5, 0) 2/3. Only 3 scenes, but where the camera sits clearly matters: the demos' points came from the head.
+
 ### Chunk settings (all three)
 
 The model predicts 30 steps (3 s) of the 8 keypoints. How they are played (`deploy/policies/palm_track.py`):
@@ -354,6 +379,8 @@ state dict; accepts a raw state dict or `{"model": ...}`). Input `(10, 8, 3)` ha
 | `/policy/chunk` (`contract.POLICY_CHUNK`) | JSON `{execute_steps, anchor_steps, crossfade_steps, slowdown}`; policy_node applies it while idle (`PalmTrackPolicy.set_chunk`), refuses while running; `POLICY_STATE` has `"chunk"` |
 | `/sim/objects` | JSON `[[x, y, yaw_deg], ...]`: objects moved at once, at rest |
 | `/sim/setup` | JSON `{"palm": [x,y,z], "rpy": [r,p,y], "objects": optional}`: arm to a natural posture holding that palm pose (`arm_ik_natural`) |
+| `/sim/camera` | JSON `{"on", "pos": [x,y,z], "target": [x,y], "hfov_deg"}`: object points from that virtual camera, sampled again now; `/sim/state` `"camera"` reports slots sampled / seen |
+| `sim.camera`, `SimStation.set_camera` / `sample_camera` | `sim/camera.py:SimCamera` (ray cast, `init_queries`, per-tick visibility); `object_points()` returns the camera's slots when one is set |
 | `/sim/state` | latched JSON, includes `"setup"` |
 | `policy.scripted_grasp` | `{enabled, radius_m, close_s}` (`config/sim_grasp.yaml`); metrics `policy.phase` (0/1/2), `policy.grip`, `policy.grasp_gap_mm` |
 | `sim.sticky_grasp` | `{enabled, radius_m, close_deg, open_deg}`: a closed hand (mean index-pinky flexion > close_deg) holds an object within radius_m of the fingertips' mean or touched by >= 2 hand parts |

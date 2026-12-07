@@ -49,3 +49,6 @@ datasets/
 # robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
 .pixi/
 *.egg-info/
+
+# wandb run logs (large, synced to the wandb server)
+wandb/

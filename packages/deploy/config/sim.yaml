@@ -20,3 +20,10 @@ sim:
   objects:                          # start (x, y in m, yaw in deg), vision.prompts order; the setup window moves them
     - {xy: [0.40, 0.20], yaw: 0}    # cube, left
     - {xy: [0.62, -0.10], yaw: 0}   # tray, in front
+  camera:                           # object points from a virtual depth camera (packages/sim/sim/camera.py): only what
+                                    # it sees, sampled like the tracker (init_queries), NaN while hidden
+    enabled: false                  # false: points on every surface, always seen (the setup windows switch it on)
+    preset: oak                     # start at this calibrated camera (cameras.calibration; oak = Back, oak_1 = Side)
+    # pos: [x, y, z]                # or place it yourself (robot base frame, m); target: [x, y] on the table it
+    # target: [x, y]                # looks at; hfov_deg: horizontal field of view (the OAKs: ~64)
+    # hfov_deg: 64

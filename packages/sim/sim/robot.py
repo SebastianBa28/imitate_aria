@@ -207,7 +207,10 @@ class SimStation:
         self.site = {n: self.m.site(n).id for n in ("flange", "palm", "index_knuckle", "pinky_knuckle")}
         self.tip_sites = [self.m.site(f"{f}_tip").id for f in ("thumb", "index", "middle", "ring", "pinky")]
         n_points = n_points or (self.conf.get("vision") or {}).get("n_points", [250, 450])
+        self.n_points = [int(n) for n in n_points]
         self._sample_object_points(n_points, seed)
+        # sim.camera / set_camera: object points from a virtual camera (sim/camera.py) instead of every surface
+        self.camera, self.cam_slots = None, None
         # sticky grasp (sim.sticky_grasp): off = physical grasping only (which does not lift the cube in this sim yet)
         sg = (self.conf.get("sim") or {}).get("sticky_grasp") or {}
         self.sticky = bool(sg.get("enabled", False))
@@ -501,9 +504,39 @@ class SimStation:
         return np.vstack([s[self.tip_sites], s[palm]])
 
     def object_points(self):
-        """Ground-truth ObjectPoints in the base frame (what tracker_node publishes, with perfect tracking)."""
+        """ObjectPoints in the base frame (what tracker_node publishes). No camera: every object surface, always seen
+        (perfect tracking). With a camera: the slots it sampled (sample_camera), NaN while it cannot see them."""
+        if self.camera is not None:
+            return self.camera_points()
         xyz = [self.d.xpos[b] + P @ self.d.xmat[b].reshape(3, 3).T for b, P in zip(self.obj_bodies, self.obj_local)]
         return ObjectPoints(xyz=np.concatenate(xyz), obj_id=self.obj_id.copy(), t=self.t)
+
+    # --- virtual camera (sim/camera.py) -------------------------------------------------------------------
+    def set_camera(self, cam):
+        """A SimCamera, or None = ground-truth points from every surface. Call sample_camera() after it."""
+        self.camera, self.cam_slots = cam, None
+
+    def sample_camera(self, d=None, seed=0):
+        """The tracker's init: slots sampled from what the camera sees now (d: a copy of self.d, to sample outside a
+        lock). Returns the report ({"objects": [{"slots", "sampled", "mask_px"}, ...]})."""
+        vc = self.conf.get("vision") or {}
+        slots = self.camera.sample(self.m, self.d if d is None else d, self.obj_bodies, self.n_points, seed,
+                                   vc.get("queries"), int(vc.get("lift_radius_px", 4)))
+        self.cam_slots = slots
+        return slots.report
+
+    def camera_points(self):
+        """The camera's slots now: each one moved with its object, NaN when unsampled or not seen (see camera.py)."""
+        xyz = np.full((len(self.obj_id), 3), np.nan)
+        sl = self.cam_slots
+        if sl is not None:
+            surface = np.full_like(xyz, np.nan)
+            for b in self.obj_bodies:
+                k = sl.body == b
+                R, x = self.d.xmat[b].reshape(3, 3), self.d.xpos[b]
+                xyz[k], surface[k] = x + sl.lifted[k] @ R.T, x + sl.surface[k] @ R.T
+            xyz[~self.camera.visible(self.m, self.d, surface, sl.body)] = np.nan
+        return ObjectPoints(xyz=xyz, obj_id=self.obj_id.copy(), t=self.t)
 
     def object_poses(self):
         return [(self.d.xpos[b].copy(), self.d.xquat[b].copy()) for b in self.obj_bodies]

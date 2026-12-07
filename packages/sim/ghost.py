@@ -28,6 +28,14 @@ tick and blend, as PointTrackPolicy, the original; the others then do nothing), 
 slowdown; preset buttons fill them (blend, and config/sim_chunk_{anchor,crossfade,long}.yaml); speed; Place hand puts the ghost at the start pose (an open ORCA hand), Run / Pause.
 The status line: time, plans predicted, fingertips to the cube, how closed the hand is (fingertip spread around
 their mean; ~2 cm = closed on the cube in the demos).
+
+Camera (sim/camera.py): "points from the camera" gives the policy the object points one virtual depth camera sees,
+sampled as the station's tracker samples them (init_queries) and NaN while hidden (by the hand, the other object, the
+object itself), instead of points on every surface. Drag the purple camera and its aim point (the cross) on the map;
+height and horizontal field of view on the sliders; the preset buttons put it where the station's calibrated OAKs
+are. The points are re-sampled when the camera, the objects or the start change, and at Run (the tracker's init).
+The picture under the map is the camera's view (yellow = the points it sees now); the viewer draws the camera, its
+view and the points (cube yellow, tray cyan). Starts on with config sim.camera.enabled.
 """
 import argparse
 import multiprocessing as mp
@@ -44,6 +52,7 @@ CHUNK_ARGS = (("steps", "steps of each 30-step plan played before the next predi
               ("anchor", "anchor steps"), ("crossfade", "cross-fade steps"), ("slowdown", "slowdown factor"))
 N_STATUS = 9          # t, plans, tips->cube, spread, running, tips x, tips y, cube lift, grasp phase (-1 = off)
 TRAIL = 300
+PREVIEW = (320, 180)  # the camera picture in the window (1/3 of the camera's 960x540)
 
 
 def main():
@@ -76,6 +85,7 @@ def main():
     from imitate_common import hand
     from imitate_common.transforms import quat_to_matrix
     from imitate_common.hand_points import PalmTriangleHand, orca_keypoints, transform_points
+    from sim import camera as simcam
     from sim.model import DEFAULTS, VISUAL_GROUP
     from sim.robot import SimStation
 
@@ -91,6 +101,7 @@ def main():
         robot = [g for g in range(m.ngeom) if m.body(m.geom_bodyid[g]).name not in
                  ("world", *(f"obj_{k}" for k in range(2))) and m.geom(g).name not in ("table", "floor")]
         m.geom_rgba[robot, 3] = 0.0                               # the ghost has no arm
+        m.geom_group[robot] = 5                                   # ... that the camera could see
     print(f"loading {conf['policy']['checkpoint']} ...", flush=True)
     pol = PalmTrackPolicy(cfg.resolve(conf["policy"]["checkpoint"]), conf)
     pol.scripted = False
@@ -143,15 +154,52 @@ def main():
           "chunk": ctx.Array("d", chunk0), "speed": ctx.Value("d", 1.0),
           "cmd": ctx.Array("i", [1, 1] if a.run else [0, 0]), "status": ctx.Array("d", N_STATUS),
           "grasp": ctx.Value("i", int(a.grasp)), "hand": ctx.Value("i", int(a.hand))}
-    table = {"size": list(st.info["sim_conf"]["table"]["size"]), "center": list(st.info["sim_conf"]["table"]["center"])}
+    cam = simcam.SimCamera.from_conf(conf, st.info["z_table"])
+    sh["cam"] = ctx.Array("d", [float(bool((sc.get("camera") or {}).get("enabled"))), *cam.params()])
+    sh["cam_status"] = ctx.Array("d", 2 * len(st.obj_bodies) + 1)
+    sh["preview"] = ctx.Array("B", PREVIEW[0] * PREVIEW[1] * 3, lock=False)
+    sh["preview_seq"] = ctx.Value("i", 0)
+    table = {"size": list(st.info["sim_conf"]["table"]["size"]), "center": list(st.info["sim_conf"]["table"]["center"]),
+             "z": float(st.info["z_table"])}
     halves = [list(o["half"][:2]) for o in st.info["sim_conf"]["objects"]]
-    ctx.Process(target=window, args=(sh, table, halves, a.model, presets), daemon=True).start()
+    cam_presets = simcam.calib_presets(conf, st.info["z_table"])
+    ctx.Process(target=window, args=(sh, table, halves, a.model, presets, cam_presets), daemon=True).start()
+
+    def apply_camera():
+        """The window's camera settings into the sim; on: sample its slots now (the tracker's init)."""
+        c = list(sh["cam"][:])
+        if c[0] > 0.5:
+            cam.set(c[1:4], c[4:6], c[6])
+            st.set_camera(cam)
+            rep = st.sample_camera()
+            print("camera: " + ", ".join(f"{('cube', 'tray')[k]} {o['sampled']}/{o['slots']} slots ({o['mask_px']} px "
+                                         f"seen)" for k, o in enumerate(rep["objects"])), flush=True)
+        else:
+            st.set_camera(None)
+        show_camera()
+
+    def show_camera():
+        """The window's camera picture and counts, from the points the policy gets now."""
+        pts = st.object_points()
+        seen = np.isfinite(pts.xyz).all(1)
+        on = st.camera is not None
+        sampled = st.cam_slots.body >= 0 if on and st.cam_slots is not None else np.ones(len(seen), bool)
+        sh["cam_status"][:] = [float(on), *sum(([float((sampled & (pts.obj_id == k)).sum()),
+                                                 float((seen & (pts.obj_id == k)).sum())]
+                                                for k in range(len(st.obj_bodies))), [])]
+        img = cam.preview(m, d, st.obj_bodies, pts.xyz if on else None, scale=PREVIEW[0] / cam.size[0])
+        img = img[np.linspace(0, img.shape[0] - 1, PREVIEW[1]).astype(int)][:, np.linspace(0, img.shape[1] - 1,
+                                                                                            PREVIEW[0]).astype(int)]
+        sh["preview"][:] = img.tobytes()
+        sh["preview_seq"].value += 1
+        return pts.xyz if on else None
 
     kp = start_keypoints(palm0)
     place_objects(objs0)
     if a.hand:
         place_hand(palm0)
     trail, running, t, plans, seq, last_objs, last_palm = [], False, 0.0, 0, 0, None, list(palm0)
+    last_cam, cam_dirty, cam_pts, next_preview, cam_t = None, 0.0, None, 0.0, -1.0
     viewer = mujoco.viewer.launch_passive(m, d)
     if not a.hand:
         viewer.opt.geomgroup[VISUAL_GROUP] = 0                      # the ghost: robot meshes off
@@ -161,12 +209,16 @@ def main():
             objs = [list(sh["objs"][3 * k:3 * k + 3]) for k in range(2)]
             if objs != last_objs:
                 place_objects(objs)
-                last_objs = objs
+                last_objs, cam_dirty = objs, time.perf_counter()
+            if list(sh["cam"][:]) != last_cam:
+                last_cam, cam_dirty = list(sh["cam"][:]), time.perf_counter()
             if sh["cmd"][1] != seq:
                 seq, code = sh["cmd"][1], sh["cmd"][0]
                 if code == 1 and not running and a.hand:          # run the physical hand
                     if t == 0.0:
                         set_chunk(*sh["chunk"][:])
+                        apply_camera()                            # the tracker's init, just before Start
+                        cam_dirty = None
                         pol.scripted = st.sticky = bool(sh["grasp"].value)
                         print(f"scripted grasp {'on' if pol.scripted else 'off'}", flush=True)
                         pol.reset(st.observation())
@@ -175,6 +227,8 @@ def main():
                 elif code == 1 and not running:                   # run (from where the ghost is)
                     if t == 0.0:
                         set_chunk(*sh["chunk"][:])
+                        apply_camera()
+                        cam_dirty = None
                         pol._keypoints = lambda obs: transform_points(pol.T_model_base, kp_now[0])
                         kp_now = [kp]
                         q0 = hand.NEUTRAL_RAD.copy()
@@ -190,6 +244,7 @@ def main():
                     pol.plan, pol.target = [], None
                     if a.hand:
                         place_hand(list(sh["palm"][:]))
+                    cam_dirty = time.perf_counter()
             now = time.perf_counter()
             if running and now >= next_tick:
                 if a.hand:                                         # the physical hand: command, then 0.1 s of physics
@@ -223,6 +278,14 @@ def main():
                     if a.hand and list(sh["palm"][:]) != last_palm:
                         last_palm = list(sh["palm"][:])
                         place_hand(last_palm)
+                        cam_dirty = now
+                if cam_dirty is not None and now - cam_dirty > 0.3:  # settings settled: sample again
+                    apply_camera()
+                    cam_dirty, cam_pts = None, (st.object_points().xyz if st.camera is not None else None)
+            if running and now >= next_preview:                    # what the camera sees while the hand moves
+                cam_pts, next_preview = show_camera(), now + 0.5
+            elif running and st.camera is not None and t != cam_t:
+                cam_pts, cam_t = st.object_points().xyz, t
             cube = st.object_poses()[0][0]
             real = st.keypoints() if a.hand else kp
             tips = real[:5].mean(0)
@@ -232,6 +295,8 @@ def main():
                                ("reach", "grasp", "release").index(pol.phase) if a.hand and pol.scripted and t > 0 else -1]
             with viewer.lock():
                 draw(viewer.user_scn, kp, trail, pol.plan if running or t > 0 else [], mujoco)
+                if st.camera is not None:
+                    simcam.draw(viewer.user_scn, cam, cam_pts, mujoco, st.obj_id)
             viewer.sync()
             time.sleep(0.01)
     finally:
@@ -265,9 +330,12 @@ def draw(scn, kp, trail, plan, mujoco):
         add(mujoco.mjtGeom.mjGEOM_SPHERE, [0.004, 0, 0], np.asarray(step)[:5].mean(0), (1, 1, 1, 0.6))
 
 
-def window(sh, table, halves, model, presets):
-    """Tk: map (drag cube / tray / palm start, wheel turns objects), palm sliders, mode, speed, buttons."""
+def window(sh, table, halves, model, presets, cam_presets):
+    """Tk: map (drag cube / tray / palm start / camera and its aim, wheel turns objects), palm sliders, mode, speed,
+    camera, buttons; the camera's picture under the map."""
     import tkinter as tk
+
+    from sim.camera import footprint
 
     (tw, th), (tcx, tcy) = table["size"], table["center"]
     root = tk.Tk()
@@ -304,12 +372,27 @@ def window(sh, table, halves, model, presets):
         u2, v2 = to_px(px + 0.08 * np.cos(yaw), py + 0.08 * np.sin(yaw))
         cv.create_line(u, v, u2, v2, fill="#4af", width=3, arrow="last")
         cv.create_oval(u - 7, v - 7, u + 7, v + 7, fill="#4af", outline="white")
+        c = sh["cam"]
+        if c[0] > 0.5:                                    # the camera, its aim point and what it sees of the table
+            fp = footprint(c[1:4], [c[4], c[5], table["z"]], c[6], table["z"])
+            cv.create_polygon(*[q for p in fp for q in to_px(*p[:2])], fill="", outline="#c6f", width=2, dash=(4, 3))
+            (u, v), (ut, vt) = to_px(c[1], c[2]), to_px(c[4], c[5])
+            cv.create_line(u, v, ut, vt, fill="#c6f", width=2)
+            cv.create_line(ut - 7, vt - 7, ut + 7, vt + 7, fill="#c6f", width=3)
+            cv.create_line(ut - 7, vt + 7, ut + 7, vt - 7, fill="#c6f", width=3)
+            cv.create_rectangle(u - 8, v - 8, u + 8, v + 8, fill="#c6f", outline="white")
+            cv.create_text(u, v - 16, text=f"camera z {c[3]:.2f}", fill="#c6f")
 
     drag = {"what": None}
 
     def hit(x, y):
         if np.hypot(sh["palm"][0] - x, sh["palm"][1] - y) < 0.025:
             return "palm"
+        if sh["cam"][0] > 0.5:
+            if np.hypot(sh["cam"][1] - x, sh["cam"][2] - y) < 0.025:
+                return "cam"
+            if np.hypot(sh["cam"][4] - x, sh["cam"][5] - y) < 0.025:
+                return "aim"
         for k in (0, 1):
             ox, oy, yaw = obj(k)
             c, s = np.cos(np.deg2rad(yaw)), np.sin(np.deg2rad(yaw))
@@ -325,6 +408,10 @@ def window(sh, table, halves, model, presets):
         x, y = to_m(e.x, e.y)
         if drag["what"] == "palm":
             sh["palm"][0], sh["palm"][1] = x, y
+        elif drag["what"] == "cam":
+            sh["cam"][1], sh["cam"][2] = x, y
+        elif drag["what"] == "aim":
+            sh["cam"][4], sh["cam"][5] = x, y
         elif drag["what"] is not None:
             k = drag["what"]
             sh["objs"][3 * k], sh["objs"][3 * k + 1] = x, y
@@ -375,6 +462,41 @@ def window(sh, table, halves, model, presets):
                                   "(applies at Place hand + Run)", variable=grasp, justify="left",
                        command=lambda: setattr(sh["grasp"], "value", grasp.get())).grid(row=15, column=1,
                                                                                        columnspan=2, sticky="w")
+    tk.Label(root, text="Camera (drag the purple square and its aim cross on the map)", font=("sans", 10, "bold")).grid(
+        row=16, column=1, columnspan=2, sticky="w", pady=(8, 0))
+    cam_on = tk.IntVar(value=int(sh["cam"][0] > 0.5))
+    tk.Checkbutton(root, text="points from the camera (off: every surface, always seen)", variable=cam_on,
+                   command=lambda: sh["cam"].__setitem__(0, float(cam_on.get()))).grid(row=17, column=1, columnspan=2,
+                                                                                         sticky="w")
+    cam_sliders = {}
+    for r, (i, label, lo, hi, res) in enumerate(((3, "camera height z (m)", 0.05, 1.5, 0.01),
+                                                 (6, "horizontal field of view (deg)", 20, 120, 1))):
+        tk.Label(root, text=label).grid(row=18 + r, column=1, sticky="w")
+        s = tk.Scale(root, from_=lo, to=hi, resolution=res, orient="horizontal", length=240,
+                     command=lambda v, i=i: sh["cam"].__setitem__(i, float(v)))
+        s.set(sh["cam"][i])
+        s.grid(row=18 + r, column=2, padx=8)
+        cam_sliders[i] = s
+
+    def cam_preset(values):
+        sh["cam"][1:7] = values
+        for i, s in cam_sliders.items():
+            s.set(values[i - 1])
+
+    cpre = tk.Frame(root)
+    cpre.grid(row=20, column=1, columnspan=2, sticky="w")
+    tk.Label(cpre, text="camera presets:").pack(side="left")
+    for name, values in cam_presets.items():
+        tk.Button(cpre, text=name, command=lambda v=values: cam_preset(v)).pack(side="left", padx=2)
+    cam_label = tk.Label(root, font=("monospace", 9), justify="left")
+    cam_label.grid(row=21, column=1, columnspan=2, sticky="w")
+    pw, ph_ = PREVIEW
+    tk.Label(root, text="what the camera sees (yellow: the points the policy gets now)").grid(row=30, column=0,
+                                                                                            sticky="w", padx=8)
+    pic = tk.Label(root, bg="#2b2b2b")
+    pic.grid(row=31, column=0, padx=8, pady=(0, 8))
+    shown = {"seq": -1, "img": None}
+
     tk.Label(root, text="speed (x real time)").grid(row=12, column=1, sticky="w")
     sp = tk.Scale(root, from_=0.1, to=3.0, resolution=0.1, orient="horizontal", length=240,
                   command=lambda v: setattr(sh["speed"], "value", float(v)))
@@ -404,6 +526,16 @@ def window(sh, table, halves, model, presets):
                            + (f"\ncube lifted {lift * 100:4.1f} cm"
                               + (f", scripted grasp: {('reach', 'grasp', 'release')[int(phase)]}" if phase >= 0 else "")
                               if sh["hand"].value else "")))
+        c, cs = sh["cam"], sh["cam_status"]
+        names = ("cube", "tray")
+        cam_label.config(text=(f"at ({c[1]:.2f}, {c[2]:.2f}, {c[3]:.2f}) m, aim ({c[4]:.2f}, {c[5]:.2f}), "
+                               f"FOV {c[6]:.0f} deg\n" +
+                               ("\n".join(f"{names[k]}: {int(cs[1 + 2 * k])} slots sampled, {int(cs[2 + 2 * k])} seen now"
+                                          for k in range(2)) if cs[0] > 0.5 else "off: points on every surface")))
+        if sh["preview_seq"].value != shown["seq"]:
+            shown["seq"] = sh["preview_seq"].value
+            shown["img"] = tk.PhotoImage(data=f"P6 {pw} {ph_} 255 ".encode() + bytes(sh["preview"][:]), format="PPM")
+            pic.config(image=shown["img"])
         draw_map()
         root.after(50, poll)
 
