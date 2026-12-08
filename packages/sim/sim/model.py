@@ -27,29 +27,13 @@ import numpy as np
 
 from imitate_common import contract, hand
 from imitate_common.arm_kinematics import URDF_PATH as PANDA_URDF
-from imitate_common.orca_kinematics import FINGERS
+from imitate_common.orca_kinematics import FINGERS, ORCA_VISUALS
 from imitate_common.orca_kinematics import URDF_PATH as ORCA_URDF
 from imitate_common.urdf import load_joints, rpy_matrix
 
 ASSETS = Path(__file__).parent / "assets"
 MESHES = ASSETS / "meshes"
 
-# visual mesh and its origin in the link frame, from rwr_system's orcahand_v2.urdf.xacro (rpy all 0 there)
-ORCA_VISUALS = {
-    "forearm": ("ForeArmStructure-Model", (0, 0, 0)),
-    "tower": ("TopTower-Model", (0, 0, 0)),
-    "palm": ("R-Carpals", (-0.005, -0.0018770780631086805, 0.049500000670552255)),
-    "pinky_ap": ("P-AP", (-0.01775, 0, -0.001)), "pinky_pp": ("P-PP", (0, 0, 0)),
-    "pinky_fingertip_assembly": ("P-FingerTipAssembly", (0, 0, 0)),
-    "ring_ap": ("M-AP", (-0.01925, 0, -0.001)), "ring_pp": ("M-PP", (0, 0, 0)),
-    "ring_fingertip_assembly": ("M-FingerTipAssembly", (0, 0, 0)),
-    "middle_ap": ("M-AP", (-0.01925, 0, -0.001)), "middle_pp": ("M-PP", (0, 0, 0)),
-    "middle_fingertip_assembly": ("M-FingerTipAssembly", (0, 0, 0)),
-    "index_ap": ("I-AP-R", (-0.01875, 0, -0.001)), "index_pp": ("I-PP", (0, 0, 0)),
-    "index_fingertip_assembly": ("I-FingerTipAssembly", (0, 0, 0)),
-    "thumb_tp": ("T-TP-R", (0, 0, -0.00385)), "thumb_ap": ("R-T-AP", (-0.028, 0, 0)),
-    "thumb_pp": ("T-PP", (0, 0, 0)), "thumb_dp": ("T-DP", (0, 0, 0)),
-}
 # rough masses (kg); the real links' inertias are unknown (the xacro's are in other units)
 PANDA_MASS = {"right_link1": 4.97, "right_link2": 0.65, "right_link3": 3.23, "right_link4": 3.59,
               "right_link5": 1.23, "right_link6": 1.67, "right_link7": 0.74}

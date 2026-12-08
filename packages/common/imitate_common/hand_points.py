@@ -49,14 +49,19 @@ def flange_to_palm(T_flange_mount, wrist=0.0, model=None):
     return T @ orca_mount_to_palm(model, wrist)
 
 
-def orca_keypoints(q, model=None):
-    """(8, 3) keypoints in the palm frame for joint vector q (17,), KEYPOINT_NAMES order."""
+def orca_keypoints(q, model=None, palm_fixed_knuckles=False):
+    """(8, 3) keypoints in the palm frame for joint vector q (17,), KEYPOINT_NAMES order.
+
+    The ORCA's MCP joints sit after its abduction joints, so its knuckles move (and the palm frame built from them
+    tilts) when the index or pinky spreads; a human's don't. palm_fixed_knuckles: take them at zero abduction (fixed
+    in the palm), as retarget.orca_to_human does."""
     model = model or OrcaHand()
     pts = np.zeros((8, 3))
     for i, f in enumerate(FINGERS):
         pts[i] = model.finger_points(f, q)[-1]
-    pts[INDEX_KNUCKLE] = model.finger_points("index", q)[_KNUCKLE["index"]]
-    pts[PINKY_KNUCKLE] = model.finger_points("pinky", q)[_KNUCKLE["pinky"]]
+    qk = np.zeros(hand.NUM_JOINTS) if palm_fixed_knuckles else q
+    pts[INDEX_KNUCKLE] = model.finger_points("index", qk)[_KNUCKLE["index"]]
+    pts[PINKY_KNUCKLE] = model.finger_points("pinky", qk)[_KNUCKLE["pinky"]]
     return pts
 
 
@@ -83,25 +88,28 @@ def transform_points(T, P):
 class HandScaler:
     """Human <-> ORCA hand size, in the palm frame (linear and exactly invertible).
 
-    human knuckle = s_palm * ORCA knuckle (about the wrist); human tip of finger f = s_palm * K_f + s_f * (ORCA tip
-    - K_f), K_f = the ORCA's knuckle of f at q = 0. All scales 1 (the default) = identity. The palm axes built
-    from scaled keypoints are unchanged (uniform scale about the wrist)."""
+    human knuckle = s_palm * ORCA knuckle (about the wrist); human tip of finger f = H_f + s_f * (ORCA tip - K_f),
+    K_f = the ORCA's knuckle of f at q = 0, H_f = the human's knuckle of f in the palm frame (default s_palm * K_f;
+    retarget.fit_scaler measures it: human knuckles don't sit where the scaled ORCA's do, and anchoring a finger at
+    the wrong knuckle makes the ORCA straighten or over-curl it to reach the tip). All scales 1 (the default) =
+    identity. The palm axes built from scaled keypoints are unchanged (uniform scale about the wrist)."""
 
-    def __init__(self, s_palm=1.0, s_finger=(1.0,) * 5, model=None):
+    def __init__(self, s_palm=1.0, s_finger=(1.0,) * 5, model=None, knuckles_human=None):
         self.s_palm = float(s_palm)
         self.s_finger = np.asarray(s_finger, dtype=np.float64).reshape(5)
         model = model or OrcaHand()
         q0 = np.zeros(hand.NUM_JOINTS)
         self.K = np.array([model.finger_points(f, q0)[_KNUCKLE[f]] for f in FINGERS])
+        self.H = self.s_palm * self.K if knuckles_human is None else np.asarray(knuckles_human, dtype=np.float64).reshape(5, 3)
 
     @property
     def identity(self):
-        return self.s_palm == 1.0 and np.all(self.s_finger == 1.0)
+        return self.s_palm == 1.0 and np.all(self.s_finger == 1.0) and np.allclose(self.H, self.K)
 
     def orca_to_human(self, pts):
         pts = np.array(pts, dtype=np.float64)
         n = len(pts)
-        pts[:5] = self.s_palm * self.K + self.s_finger[:, None] * (pts[:5] - self.K)
+        pts[:5] = self.H + self.s_finger[:, None] * (pts[:5] - self.K)
         if n > 5:
             pts[5:] = self.s_palm * pts[5:]
         return pts
@@ -109,7 +117,7 @@ class HandScaler:
     def human_to_orca(self, pts):
         pts = np.array(pts, dtype=np.float64)
         n = len(pts)
-        pts[:5] = self.K + (pts[:5] - self.s_palm * self.K) / self.s_finger[:, None]
+        pts[:5] = self.K + (pts[:5] - self.H) / self.s_finger[:, None]
         if n > 5:
             pts[5:] = pts[5:] / self.s_palm
         return pts

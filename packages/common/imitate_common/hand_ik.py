@@ -28,7 +28,7 @@ class IKResult:
 
 class HandIK:
     def __init__(self, model=None, damping=1e-6, max_iters=30, tol=1e-4, restart_tol=2e-3, max_step=0.3,
-                 wrist_q=0.0, posture_weight=0.0):
+                 wrist_q=0.0, posture_weight=0.0, lower=None, upper=None):
         """damping: Levenberg-Marquardt term (m^2 per rad^2) that keeps steps stable near singular poses.
         tol: stop a finger once its tip is closer than this (m) or its step is below 1e-6 rad.
         restart_tol: re-solve a finger from the fixed seeds if it ends further than this (m) from its target.
@@ -37,23 +37,27 @@ class HandIK:
         posture_weight: cost (m^2 per rad^2) of moving away from q_start, added to |tip - target|^2: a number,
         or (17,) per joint in hand.JOINT_NAMES order. 0 = pure fingertip fit. For streaming targets (teleop), a small value (1e-5: 1 rad costs like ~3 mm) keeps a
         slightly unreachable target from throwing a weakly constrained joint (abduction of a curled finger) from
-        limit to limit between ticks, at the price of a little fingertip accuracy."""
+        limit to limit between ticks, at the price of a little fingertip accuracy.
+        lower, upper: (17,) joint limits (rad) to solve within, default the hand.py ROMs (retarget.py passes a
+        tighter, human-like range)."""
         self.model = model or OrcaHand()
         self.damping, self.max_iters, self.tol, self.wrist_q = damping, max_iters, tol, wrist_q
         self.restart_tol, self.max_step = restart_tol, max_step
         self.posture_weight = np.broadcast_to(np.asarray(posture_weight, dtype=np.float64), (hand.NUM_JOINTS,)).copy()
-        self.lower = hand.LOWER_RAD.copy()
-        self.upper = hand.UPPER_RAD.copy()
+        self.lower = hand.LOWER_RAD.copy() if lower is None else np.asarray(lower, dtype=np.float64).copy()
+        self.upper = hand.UPPER_RAD.copy() if upper is None else np.asarray(upper, dtype=np.float64).copy()
         mid = (self.lower + self.upper) / 2
-        self.seeds = [np.clip(np.zeros(hand.NUM_JOINTS), self.lower, self.upper), hand.NEUTRAL_RAD.copy(), mid]
+        self.seeds = [np.clip(np.zeros(hand.NUM_JOINTS), self.lower, self.upper),
+                      np.clip(hand.NEUTRAL_RAD, self.lower, self.upper), mid]
 
-    def solve(self, targets, q_start=None, lock=None, wrist_q=None):
+    def solve(self, targets, q_start=None, lock=None, wrist_q=None, q_ref=None, posture_weight=None):
         """targets: (5, 3) fingertip positions in the palm frame, FINGERS order; a NaN row keeps that finger at
         q_start. q_start: (17,) warm start, default hand.NEUTRAL_RAD. lock: {joint index: angle (rad)} joints set
         from elsewhere (clamped to the ROMs) and not solved; the finger's other joints reach its target around
         them (teleop sets the thumb IP from the operator's own IP angle this way). wrist_q: the ORCA wrist angle for
         this call (rad, clamped to its ROM), default self.wrist_q; fingertip targets are in the palm frame, so it
-        does not change the finger solution."""
+        does not change the finger solution. q_ref, posture_weight: for this call only, the posture the joints are
+        pulled towards (default q_start) and the pull's weight (default self.posture_weight)."""
         targets = np.asarray(targets, dtype=np.float64)
         if targets.shape != (len(FINGERS), 3):
             raise ValueError(f"targets must be (5, 3), got {targets.shape}")
@@ -62,6 +66,9 @@ class HandIK:
         for i, v in (lock or {}).items():
             lower[i] = upper[i] = np.clip(v, self.lower[i], self.upper[i])   # pinned: the solver never moves it
         q = np.clip(np.where(np.isfinite(q_start), q_start, hand.NEUTRAL_RAD), lower, upper)
+        q_ref = q.copy() if q_ref is None else np.clip(np.asarray(q_ref, dtype=np.float64), lower, upper)
+        weight = self.posture_weight if posture_weight is None else np.broadcast_to(
+            np.asarray(posture_weight, dtype=np.float64), (hand.NUM_JOINTS,))
         error = np.full(len(FINGERS), np.nan)
         most = 0
         for i, f in enumerate(FINGERS):
@@ -69,10 +76,10 @@ class HandIK:
                 continue
             idx = self.model.finger_idx[f]
             lo, hi = lower[idx], upper[idx]
-            w = self.posture_weight[idx]
-            qf, err, n = self._solve_finger(f, targets[i], q[idx], lo, hi, w)
+            w, r = weight[idx], q_ref[idx]
+            qf, err, n = self._solve_finger(f, targets[i], q[idx], lo, hi, w, r)
             for seed in self.seeds if err > self.restart_tol else ():
-                qs, es, ns = self._solve_finger(f, targets[i], np.clip(seed[idx], lo, hi), lo, hi, w)
+                qs, es, ns = self._solve_finger(f, targets[i], np.clip(seed[idx], lo, hi), lo, hi, w, r)
                 n += ns
                 if es < err:
                     qf, err = qs, es
@@ -106,14 +113,15 @@ class HandIK:
                 return np.zeros(len(q))
         return dq
 
-    def _solve_finger(self, finger, target, q0, lo, hi, w):
+    def _solve_finger(self, finger, target, q0, lo, hi, w, q_ref=None):
         q = q0.copy()
+        q_ref = q0 if q_ref is None else q_ref
         for it in range(1, self.max_iters + 1):
             p, J = self.model.finger_fk(finger, q, jacobian=True)
             e = target - p
             if np.linalg.norm(e) < self.tol:
                 return q, float(np.linalg.norm(e)), it - 1
-            q_new = np.clip(q + self._step(J, e, q, lo, hi, q0, w), lo, hi)
+            q_new = np.clip(q + self._step(J, e, q, lo, hi, q_ref, w), lo, hi)
             step = np.max(np.abs(q_new - q))
             q = q_new
             if step < 1e-6:
