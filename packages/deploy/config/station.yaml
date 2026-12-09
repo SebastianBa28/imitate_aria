@@ -8,20 +8,59 @@ hand:
 
 arm:
   # every policy arm target is clipped to this box (m, in ARM_FRAME); no step or lead limit
+  # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
-  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Measured at the robot 2026-12-07 with the Desk
-  # end-effector transform cleared (reported pose = flange FK, checked to 0.0 mm); arm joints
-  # [-7.7, -44.8, -32.5, -157.9, -12.7, 147.2, 23.3] deg (elbow 11 deg from the -169 deg where the MPC stopped it);
-  # ORCA wrist -63.1 deg (after the wrist recalibration of 2026-12-07).
+  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
+  # robot 2026-12-09 with the L bracket mounted; arm joints [-14.1, -23.7, -34.5, -141.3, -22.8, 111.2, -34.3] deg.
+  home: [0.253, -0.3268, 0.4036, 0.9949, -0.0065, -0.1006, -0.001]
+  # previous home (2026-12-09, before the bracket; FK of the joints; arm joints [-14.5, -59.0, -19.8, -169.1, -12.7,
+  # 142.7, 29.4] deg; wrist -5.5):
+  # home: [0.2529, -0.1576, 0.456, 0.8667, -0.4142, 0.2707, -0.0636]
+  # previous home (2026-12-09; arm joints [1.4, -46.8, -58.0, -160.0, -30.3, 143.7, 16.9] deg; wrist -13.0 deg):
+  # home: [0.2395, -0.2845, 0.3694, 0.8974, -0.3815, 0.1983, -0.099]
+  # older home (2026-12-09, hand_node not running, wrist not recorded; arm joints
+  # [-1.6, -66.2, -53.2, -161.3, -24.1, 148.3, 17.3] deg):
+  # home: [0.2115, -0.2766, 0.468, 0.8233, -0.3796, 0.3841, -0.1749]
+  # previous home (2026-12-09, after the wrist calibration patch, wrist held at -35; arm joints
+  # [3.3, -12.7, -24.5, -147.7, 7.9, 162.8, 18.0] deg; ORCA wrist -44.8 deg, sagging ~10 deg under load):
+  # home: [0.435, -0.1767, 0.382, 0.8902, -0.3868, 0.2291, -0.074]
+  # previous home (2026-12-09, before the wrist fix; wrist read -61.7 = true ~-42): arm joints
+  # [-6.5, -28.1, -15.9, -174.2, -1.0, 177.5, 38.4] deg (joint 4 < 2 deg from its -176 deg limit):
+  # home: [0.3165, -0.1168, 0.3274, 0.8334, -0.4824, 0.2505, -0.0998]
+  # previous home (2026-12-07), measured with the Desk end-effector transform cleared (reported pose = flange FK,
+  # checked to 0.0 mm); arm joints [-7.7, -44.8, -32.5, -157.9, -12.7, 147.2, 23.3] deg (elbow 11 deg from the
+  # -169 deg where the MPC stopped it); ORCA wrist -63.1 deg (after the wrist recalibration of 2026-12-07):
+  # home: [0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]
   # Earlier homes were read with a 130 mm end-effector offset applied in Desk and are not flange poses.
-  home: [0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
-  # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg)]: 8 mm adapter plate (CAD),
-  # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). kinematics.hand_points.flange_to_palm
-  T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
+  # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg), URDF rpy]; kinematics.hand_points.flange_to_palm.
+  # 2026-12-09: 90 deg L bracket Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): the leg's OUTER face on the flange
+  # (ISO 9409 50 mm, 4xM6 pattern), bracket rotated 270 deg about the flange z; the old 8 mm adapter on the base
+  # plate's INNER face (centred by the boss), adapter at 180 deg so the ORCA wrist axis is parallel to the bracket
+  # walls. Picked on an oak_1 frame: the bracket mesh overlaps the real bracket, finger tips 5.4 px (wrist ~5 deg).
+  # (if the adapter sits on the boss top instead of the plate face, x is 5 mm less: -0.09312)
+  T_flange_mount: [-0.09812, 0.0, 0.08196, 90.0, 0.0, 90.0]
+  # wrong guesses the same day: plate on the flange [-0.0488, -0.0488, 0.1123, -45.0, 90.0, 0.0] (bracket flipped)
+  # before (adapter straight on the flange; 45 deg yaw confirmed by eye 2026-11-28):
+  # T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
+  # mount hardware drawn in the GUI's Robot 3D view (deploy.station.robot_model.load_parts); [] without any.
+  # mesh: binary STL (mesh_scale: units -> m); parent: flange | mount (the ORCA mount face above); T: the part's mesh
+  # frame in the parent frame [x, y, z (m), roll, pitch, yaw (deg)].
+  parts:
+    - name: bracket                 # Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): leg outer face on the flange
+      mesh: assets/robot/bracket.stl  # (mesh y = +90.2 mm, pattern centre at mesh x 0, z 39.82 mm), 270 deg yaw
+      mesh_scale: 0.001
+      parent: flange
+      T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]
+    - name: adapter                 # FrankaConnector.step (8 mm, 4xM6 on 50 mm + bore over the bracket's boss): its
+      mesh: assets/robot/adapter.stl  # top face (z = 0) is the ORCA mount face, bottom (z = -8 mm) on the bracket
+      mesh_scale: 0.001
+      parent: mount
+      T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
-  # Both split from raw_data/scene/calib_dec1/calib.json (aina branch scripts); recopy after recalibrating.
+  # From raw_data/calib/cams_dec09 + handeye_dec09 (debug branch packages/calibrate, 2026-12-09; also in
+  # imitate-data/raw_data/calib/cams_dec09); recopy after recalibrating.
   cam_world_calib: config/cam_world_calib.json    # scene_calib.py (ChArUco board on the table): per camera
                                                   # T_world_cam, K, distortion, depth correction
   world_base_calib: config/world_base_calib.json  # scene_handeye.py (AprilTag on the flange): T_base_world
@@ -34,7 +73,9 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
   # `position` / at the factory position, measured on a still board). A change needs calib-cams and calib-handeye.
   # oak_1 2026-12-08: 116 = sharp at mid range; focal_scale measured twice (0.98502 at 231 px radius, 0.98442 at 97 px)
-  lens: {oak_1: {position: 116, focal_scale: 0.98502}}
+  # oak_1 2026-12-09: 122; focal_scale NOT measured yet: 0.99144 = linear between 116 (0.98502) and the factory 130 (1.0);
+  # replace it with focus_probe's `m` measurement (and recalibrate). Calibrated with it: raw_data/calib/cams_dec09
+  lens: {oak_1: {position: 122, focal_scale: 0.99144}}
   width: 960                        # colour: the full sensor (binned 1352x1012, ~63 x 50 deg) resized to this; 4:3,
   height: 720                       # width a multiple of 16. Depth (640x400 stereo) is aligned to it on the camera
   fps: 30
@@ -73,8 +114,9 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
 policy:
   hz: 10
   plugin: deploy.policies.point_track:PointTrackPolicy   # module:Class implementing deploy.policies.base.Policy
-  checkpoint: checkpoints/policy_best.pt   # train.py state_dict (origin/imitation_learning_force, Dec 1: robot
-                                           # frame, no normalisation, 8 keypoints); checkpoints/ is gitignored
+  checkpoint: checkpoints/last.pt   # train.py state_dict (origin/imitation_learning_force: robot frame, no
+                                           # normalisation, 8 keypoints); checkpoints/ is gitignored
+                                           # (AINA: checkpoints/aina_best.pt + module deploy.policies.models.aina:AinaPolicy)
   uses_arm: true
   stale_s: 0.2                      # policy stops if the hand state is older than this
   model:                            # PointTrackPolicy (deploy/policies/point_track.py): must match the training
@@ -94,9 +136,9 @@ policy:
     allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
   min_valid: [30, 50]               # Start refuses with fewer tracked points per object
   hand_scale: {s_palm: 1.0, s_finger: [1.0, 1.0, 1.0, 1.0, 1.0]}   # human hand = ORCA x scale (1 = same size)
-  retarget: {wrist_deg: -65.0, ik_posture_weight: 0.0}                # ORCA wrist held for a level palm (takes pitch first,
-                                                                      # arm the rest; RobotHand.solve); HandIK posture cost
-  chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.1}                    # chunk blending (deploy/policies/chunking.py)
+  retarget: {wrist_deg: -9.75, ik_posture_weight: 0.0}                # the fixed ORCA wrist angle (the arm takes all palm
+                                                                      # pitch; RobotHand.solve); HandIK posture cost
+  chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.8}                    # chunk blending (deploy/policies/chunking.py)
 
 station:
   gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate
