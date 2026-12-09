@@ -10,15 +10,17 @@ A plot appears the first time its series exists. X axis = seconds before now; th
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
-                               QVBoxLayout, QWidget)
+from PySide6.QtGui import QFont
+from PySide6.QtWidgets import QGridLayout, QLabel, QVBoxLayout, QWidget
 
-from deploy.station.views.base import StationDock
+from deploy.station import theme
+from deploy.station.views.base import StationCard
 
 GROUPS = ("Policy", "Tracker", "Tracking errors")
 WINDOWS_S = (10, 30, 60)
-PLOT_W, PLOT_H = 300, 150
-COLORS = ("#1f6fb4", "#d9730d", "#2a9d5c", "#a03cc0", "#d03b3b", "#7a7a75")
+PLOT_MIN_W, PLOT_H, GAP = 220, 150, 10      # old .multiples: repeat(auto-fill, minmax(220px, 1fr)), .chart 150 px
+AXIS_W = 40                                  # left axis (chart.js pad.l = 44 incl. the label gap)
+COLORS = (theme.S1, theme.S2, theme.S3, "#a03cc0", theme.CRITICAL, theme.MUTED)
 
 # policy_node metrics (after "metric."): title, unit, min y span, scale (same as the web dashboard's METRIC_NAMES)
 POLICY = {
@@ -79,43 +81,64 @@ def spec(name, labels=None):
 def fmt(x):
     if x is None or not np.isfinite(x):
         return "–"
-    return f"{x:.0f}" if abs(x) >= 100 else f"{x:.1f}" if abs(x) >= 1 else f"{x:.2f}"
+    return f"{x:.0f}" if abs(x) >= 1000 else f"{x:.1f}" if abs(x) >= 100 else f"{x:.2f}" if abs(x) < 1 else f"{x:.1f}"
+
+
+def x_ticks(window_s):
+    step = 2 if window_s <= 10 else 10 if window_s <= 30 else 20
+    return [[(-s, "now" if s == 0 else f"-{s}s") for s in range(0, window_s + 1, step)]]
 
 
 class MetricPlot:
-    """One PlotWidget, its curves (one per series column) and its y-range rule."""
+    """One chart like chart.js's TimeChart: no box, horizontal grid only, title + bold value inside the top-left."""
 
     def __init__(self, name, title, unit, min_span, scale, width, col_labels):
         self.name, self.title, self.unit, self.min_span, self.scale = name, title, unit, min_span, scale
         self.header = None
-        w = pg.PlotWidget()
-        w.setBackground("w")
-        w.setMinimumSize(PLOT_W, PLOT_H)
-        w.setMaximumHeight(PLOT_H + 40)
+        self.window_s = None
+        w = pg.PlotWidget(background=theme.SURFACE)
+        w.setFixedHeight(PLOT_H)
+        w.setMinimumWidth(PLOT_MIN_W)
         w.setMouseEnabled(False, False)
         w.setMenuEnabled(False)
         w.hideButtons()
-        w.showGrid(x=True, y=True, alpha=0.15)
+        w.setFrameShape(pg.QtWidgets.QFrame.NoFrame)
         pi = w.getPlotItem()
         pi.disableAutoRange()
-        for side in ("left", "bottom"):
-            ax = pi.getAxis(side)
-            ax.setPen(pg.mkPen("#555"))
-            ax.setTextPen(pg.mkPen("#333"))
-        pi.getAxis("left").setWidth(44)
+        pi.setContentsMargins(0, 18, 12, 0)          # room for the title line (chart.js pad.t = 18)
+        pi.getViewBox().setBorder(None)
+        font = QFont()
+        font.setPixelSize(10)
+        left, bottom = pi.getAxis("left"), pi.getAxis("bottom")
+        left.setPen(pg.mkPen(theme.GRID))
+        left.setTextPen(pg.mkPen(theme.MUTED))
+        left.setGrid(255)                            # full-width horizontal lines in the axis pen (GRID)
+        left.setStyle(tickFont=font, tickTextOffset=6, maxTickLevel=1)
+        left.setWidth(AXIS_W)
+        bottom.setPen(pg.mkPen(theme.AXIS))
+        bottom.setTextPen(pg.mkPen(theme.MUTED))
+        bottom.setStyle(tickFont=font, tickLength=0, tickTextOffset=3, hideOverlappingLabels=False)
+        bottom.setHeight(18)
         if width > 1:
-            w.addLegend(offset=(5, 5), labelTextColor="#333")
-        self.curves = [w.plot([], [], pen=pg.mkPen(COLORS[i % len(COLORS)], width=1.5), connect="finite",
+            leg = w.addLegend(offset=(-4, 2), labelTextColor=theme.INK_2, labelTextSize="8pt")
+            leg.setBrush(None)
+            leg.setPen(None)
+        self.curves = [w.plot([], [], pen=pg.mkPen(COLORS[i % len(COLORS)], width=2), connect="finite",
                               name=col_labels[i] if width > 1 else None) for i in range(width)]
+        self.label = QLabel(w)                       # title overlay, like chart.js's .chart-title
+        self.label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.label.setStyleSheet(f"background: transparent; color: {theme.INK_2}; font-size: 12px;")
+        self.label.move(AXIS_W + 2, 0)
         self.widget = w
         self.set_header(None)
 
     def set_header(self, value):
-        text = (f'<span style="color:#333">{self.title}</span>&nbsp;&nbsp;'
-                f'<b style="color:#111">{fmt(value)}</b> <span style="color:#777">{self.unit}</span>')
+        text = (f'{self.title}&nbsp;&nbsp;<b style="color:{theme.INK}">{fmt(value)}'
+                f'{" " + self.unit if self.unit and value is not None and np.isfinite(value) else ""}</b>')
         if text != self.header:
             self.header = text
-            self.widget.setTitle(text, size="9pt")
+            self.label.setText(text)
+            self.label.adjustSize()
 
     def update(self, t, v, now, window_s):
         v = v * self.scale
@@ -133,6 +156,9 @@ class MetricPlot:
             if finite.size and finite.min() >= 0 and lo < 0:    # non-negative metric: keep 0 as the floor
                 lo, hi = 0.0, self.min_span
         pi = self.widget.getPlotItem()
+        if window_s != self.window_s:
+            self.window_s = window_s
+            pi.getAxis("bottom").setTicks(x_ticks(window_s))
         pi.setXRange(-window_s, 0, padding=0)
         pi.setYRange(lo, hi, padding=0.08)
         last = None
@@ -143,8 +169,13 @@ class MetricPlot:
         self.set_header(last)
 
 
-class MetricsDock(StationDock):
-    TITLE, AREA = "Metrics", Qt.BottomDockWidgetArea
+def visible(w):
+    """Some part of w is on screen (hidden test renders report an empty visibleRegion: treat them as visible)."""
+    return w.isVisible() and (w.window().testAttribute(Qt.WA_DontShowOnScreen) or not w.visibleRegion().isEmpty())
+
+
+class MetricsDock(StationCard):
+    TITLE = "Policy metrics"
     MIN_PERIOD_S = 0.1
 
     def __init__(self, ctx):
@@ -152,54 +183,35 @@ class MetricsDock(StationDock):
         self.window_s = 30
         self.paused_at = None
         self.plots = {}          # series name -> MetricPlot
-        self.order = {}          # group -> [series names], sorted
         self.n_series = -1
         self.cols = 0
 
-        root = QWidget()
-        lay = QVBoxLayout(root)
-        lay.setContentsMargins(4, 4, 4, 4)
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel("Window"))
-        self.win_group = QButtonGroup(self)
-        for s in WINDOWS_S:
-            b = QPushButton(f"{s} s")
-            b.setCheckable(True)
-            b.setChecked(s == self.window_s)
-            b.clicked.connect(lambda _=False, s=s: self.set_window(s))
-            self.win_group.addButton(b)
-            bar.addWidget(b)
-        self.pause = QPushButton("Pause")
+        self.add_header_widget(theme.segmented([(str(s), f"{s} s") for s in WINDOWS_S], str(self.window_s),
+                                               lambda k: self.set_window(int(k))))
+        self.pause = theme.button("Pause")
         self.pause.setCheckable(True)
         self.pause.toggled.connect(self.set_paused)
-        bar.addSpacing(12)
-        bar.addWidget(self.pause)
-        bar.addStretch(1)
-        lay.addLayout(bar)
+        self.add_header_widget(self.pause)
 
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.inner = QWidget()
-        self.inner_lay = QVBoxLayout(self.inner)
-        self.inner_lay.setContentsMargins(0, 0, 0, 0)
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(6)
         self.sections = {}
         for g in GROUPS:
-            label = QLabel(g)
-            label.setStyleSheet("font-weight: bold; color: #555; padding-top: 4px")
+            label = theme.card_title(g)
             grid = QGridLayout()
-            grid.setSpacing(4)
-            self.inner_lay.addWidget(label)
-            self.inner_lay.addLayout(grid)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(GAP)
+            grid.setVerticalSpacing(GAP)
+            lay.addWidget(label)
+            lay.addLayout(grid)
             label.hide()
             self.sections[g] = (label, grid)
-        self.empty = QLabel("No metrics yet: policy_node publishes them while a policy runs (Preview or Start), "
-                            "tracker_node while it tracks.")
-        self.empty.setWordWrap(True)
-        self.empty.setStyleSheet("color: #8a8a85")
-        self.inner_lay.addWidget(self.empty)
-        self.inner_lay.addStretch(1)
-        self.scroll.setWidget(self.inner)
-        lay.addWidget(self.scroll, 1)
+        self.empty = theme.hint("No metrics yet: they arrive while the policy node is running (Preview or Start), "
+                                "and from tracker_node while it tracks.")
+        lay.addWidget(self.empty)
+        lay.addStretch(1)
         self.setWidget(root)
 
     # --- controls -----------------------------------------------------------------------------
@@ -214,10 +226,15 @@ class MetricsDock(StationDock):
             self.render(self.ctx.now())
 
     # --- plots --------------------------------------------------------------------------------
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self.sync_plots()
+
     def sync_plots(self):
         """Creates plots for series seen for the first time; lays the grid out again when that or the width changed."""
         names = self.ctx.store.names()
-        cols = max(1, (self.scroll.viewport().width() - 8) // (PLOT_W + 4))
+        m = self.layout().contentsMargins()
+        cols = max(1, (self.width() - m.left() - m.right() + GAP) // (PLOT_MIN_W + GAP))
         if len(names) == self.n_series and cols == self.cols:
             return
         self.n_series, changed = len(names), cols != self.cols
@@ -242,20 +259,17 @@ class MetricsDock(StationDock):
                 grid.removeWidget(p.widget)
             for i, p in enumerate(members):
                 grid.addWidget(p.widget, i // cols, i % cols)
-            for c in range(cols):
-                grid.setColumnStretch(c, 1)
-            label.setVisible(bool(members))
+            for c in range(max(cols, grid.columnCount())):
+                grid.setColumnStretch(c, 1 if c < cols else 0)
+            label.setVisible(bool(members) and g != GROUPS[0])   # the first group has no heading, like the old page
         self.empty.setVisible(not self.plots)
 
     def render(self, now):
         store = self.ctx.store
         t_from = now - self.window_s
-        vp = self.scroll.viewport()
-        view = vp.rect()
         for name, p in self.plots.items():
-            w = p.widget
-            if not w.isVisibleTo(self.inner) or not view.intersects(w.rect().translated(w.mapTo(vp, w.rect().topLeft()))):
-                continue    # scrolled out of view (visibleRegion() is empty for an off-screen window, e.g. screenshots)
+            if not visible(p.widget):
+                continue    # scrolled out of view
             t, v = store.window(name, t_from)
             if self.paused_at is not None and len(t):
                 keep = t <= now

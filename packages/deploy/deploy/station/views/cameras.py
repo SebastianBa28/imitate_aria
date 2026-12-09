@@ -1,20 +1,23 @@
-"""Camera views: one image per camera (colour or depth) with switchable overlays (deploy/station/overlays.py)."""
+"""Cameras card: colour / depth / both per camera (one switch in the card header, like the old web page), each image a
+4:3 "figure" with a caption ("<label> colour", fps), and switchable overlays (deploy/station/overlays.py)."""
 from collections import deque
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QCheckBox, QGridLayout, QHBoxLayout, QLabel, QRadioButton, QButtonGroup, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from deploy.ros_util import image_to_numpy
 from deploy.station import overlays
 from deploy.station.imageutil import colorize_depth
-from deploy.station.views.base import StationDock
+from deploy.station import theme
+from deploy.station.views.base import StationCard
 
 STALE_S = 1.0          # robot state older than this is not drawn
 OBJECTS_STALE_S = 5.0  # object points older than this are not drawn (the tracker refreshes every ~0.8 s)
 FPS_WINDOW_S = 2.0
 OVERLAY_IDLE_S = 0.2   # without new frames, overlays still refresh this often
+ASPECT = 4 / 3         # figure width / height (the old page's img aspect-ratio)
+KIND_TEXT = {"color": "colour", "depth": "depth"}
 
 
 def _rgba(c):
@@ -46,91 +49,106 @@ class _ItemPool:
             item.setVisible(False)
 
 
-class CameraView(QWidget):
-    def __init__(self, ctx, cam, label):
+class _Figure(QFrame):
+    """Rounded SURFACE_2 box that keeps ASPECT: its height follows its width (set on resize: heightForWidth does
+    not reach through the page grid in the scroll area)."""
+
+    def __init__(self, child):
         super().__init__()
-        self.ctx, self.cam_name = ctx, cam
+        self.setObjectName("camFigure")
+        self.setStyleSheet(f"QFrame#camFigure {{ background: {theme.SURFACE_2}; border: none; border-radius: 6px; }}")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setMinimumWidth(160)
+        self.setFixedHeight(int(round(400 / ASPECT)))
+        self.child = child          # placed by hand: a layout lags behind setFixedHeight inside resizeEvent
+        child.setParent(self)
+
+    def resizeEvent(self, e):  # noqa: N802
+        super().resizeEvent(e)
+        self.sync()
+
+    def sync(self):
+        """Height from width, child to our size. Also called on refresh: a widget hidden by the Colour/Depth/Both
+        switch misses the resize event of its own setFixedHeight."""
+        h = int(round(self.width() / ASPECT))
+        if h != self.height():
+            self.setFixedHeight(h)
+        if self.child.size() != self.size():
+            self.child.setGeometry(self.rect())
+
+
+class CameraView(QWidget):
+    """One channel (colour or depth) of one camera: image + overlays in a figure, caption underneath."""
+
+    def __init__(self, ctx, cam, label, kind, checks):
+        super().__init__()
+        self.ctx, self.cam_name, self.kind = ctx, cam, kind
+        self.channel = f"{cam}.{kind}"
+        self.checks = checks        # overlay name -> QCheckBox (shared by all views, owned by the card)
         self.model = ctx.cams.get(cam)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
-
-        head = QHBoxLayout()
-        title = QLabel(f"<b>{label}</b> <span style='color:#8a8a85'>({cam})</span>")
-        head.addWidget(title)
-        self.kind_group = QButtonGroup(self)
-        for i, (kind, text) in enumerate((("color", "Colour"), ("depth", "Depth"))):
-            rb = QRadioButton(text)
-            rb.setChecked(i == 0)
-            self.kind_group.addButton(rb, i)
-            head.addWidget(rb)
-        self.kind_group.idToggled.connect(lambda *_: self._force())
-        head.addStretch(1)
-        self.status = QLabel("no frames")
-        self.status.setStyleSheet("color: #d03b3b")
-        head.addWidget(self.status)
-        lay.addLayout(head)
-
-        boxes = QHBoxLayout()
-        self.checks = {}
-        for name, ov in overlays.OVERLAYS.items():
-            cb = QCheckBox(name)
-            cb.setChecked(ov.default and self.model is not None)
-            cb.setEnabled(self.model is not None)
-            cb.setToolTip(ov.tooltip)
-            cb.toggled.connect(lambda *_: self._force())
-            boxes.addWidget(cb)
-            self.checks[name] = cb
-        if self.model is None:
-            note = QLabel("no calibration for this camera: overlays off")
-            note.setStyleSheet("color: #d98a1c")
-            boxes.addWidget(note)
-        boxes.addStretch(1)
-        lay.addLayout(boxes)
+        lay.setSpacing(4)
 
         self.glw = pg.GraphicsLayoutWidget()
-        self.glw.setBackground("#202020")
+        self.glw.setBackground(None)
+        self.glw.setStyleSheet("background: transparent; border: none;")
+        self.glw.setFrameShape(QFrame.NoFrame)
+        self.glw.ci.layout.setContentsMargins(0, 0, 0, 0)
         self.vb = self.glw.addViewBox()
         self.vb.setAspectLocked(True)
         self.vb.invertY(True)
         self.vb.setMenuEnabled(False)
+        self.vb.setDefaultPadding(0)
         self.image = pg.ImageItem()
         self.vb.addItem(self.image)
-        lay.addWidget(self.glw, 1)
+        self.figure = _Figure(self.glw)
+        lay.addWidget(self.figure)
+
+        cap = QHBoxLayout()
+        cap.setContentsMargins(0, 0, 0, 0)
+        name = QLabel(f"{label} {KIND_TEXT[kind]}")
+        name.setStyleSheet(f"color: {theme.INK_2}; font-size: 12px;")
+        name.setToolTip(f"{cam}: {'/'.join(('', cam, kind, 'image_raw'))}")
+        cap.addWidget(name)
+        cap.addStretch(1)
+        self.status = QLabel()
+        cap.addWidget(self.status)
+        lay.addLayout(cap)
+        self._status_state = None
+        self._set_status("no frames", theme.CRITICAL)
 
         self.scatters = _ItemPool(self.vb, lambda: pg.ScatterPlotItem(pen=None))
         self.curves = _ItemPool(self.vb, lambda: pg.PlotCurveItem(connect="finite"), z=11)
         self.texts = _ItemPool(self.vb, lambda: pg.TextItem(anchor=(0, 1), fill=pg.mkBrush(0, 0, 0, 140)), z=13)
         self.marks = _ItemPool(self.vb, lambda: pg.ScatterPlotItem(), z=12)
 
-        self.shown = None          # (channel, seq) of the image on screen
+        self.shown = None          # seq of the image on screen
         self.img_size = None       # (W, H)
+        self._fitted = None        # (img_size, view w, view h) of the last range fit
         self.changes = deque()     # (t, seq) when a new frame was seen
         self.last_overlay = 0.0
         self.errors = {}
 
-    @property
-    def kind(self):
-        return "depth" if self.kind_group.checkedId() == 1 else "color"
-
-    def _force(self):
-        self.shown = None
+    def force(self):
         self.last_overlay = 0.0
 
     # --- refresh ------------------------------------------------------------------------------------
     def refresh(self, now, data):
-        channel = f"{self.cam_name}.{self.kind}"
-        latest = self.ctx.bridge.latest_image(channel)
+        latest = self.ctx.bridge.latest_image(self.channel)
         new_frame = False
         if latest is not None:
             msg, seq = latest
-            if not self.changes or self.changes[-1][1] != seq or self.changes[-1][2] != channel:
-                self.changes.append((now, seq, channel))
-            if self.shown != (channel, seq):
+            if not self.changes or self.changes[-1][1] != seq:
+                self.changes.append((now, seq))
+            if self.shown != seq:
                 self._show(msg)
-                self.shown = (channel, seq)
+                self.shown = seq
                 new_frame = True
-        while self.changes and (now - self.changes[0][0] > FPS_WINDOW_S or self.changes[0][2] != channel):
+        while self.changes and now - self.changes[0][0] > FPS_WINDOW_S:
             self.changes.popleft()
+        self.figure.sync()
+        self._fit()
         self._status(now, latest)
         if new_frame or now - self.last_overlay >= OVERLAY_IDLE_S:
             self.last_overlay = now
@@ -145,21 +163,31 @@ class CameraView(QWidget):
         size = (img.shape[1], img.shape[0])
         if size != self.img_size:
             self.img_size = size
-            self.vb.setRange(xRange=(0, size[0]), yRange=(0, size[1]), padding=0)
+            self._fit()
+
+    def _fit(self):
+        """Whole image in view (again after a resize: views hidden by the Colour/Depth/Both switch keep old ranges)."""
+        key = (self.img_size, self.vb.width(), self.vb.height())
+        if self.img_size and self.vb.width() > 1 and self.vb.height() > 1 and key != self._fitted:
+            self._fitted = key
+            self.vb.setRange(xRange=(0, self.img_size[0]), yRange=(0, self.img_size[1]), padding=0)
+
+    def _set_status(self, text, color):
+        if (text, color) != self._status_state:
+            self._status_state = (text, color)
+            self.status.setText(text)
+            self.status.setStyleSheet(f"color: {color}; font-size: 12px;")
 
     def _status(self, now, latest):
         if latest is None:
-            text, color = "no frames", "#d03b3b"
+            self._set_status("no frames", theme.CRITICAL)
         elif not self.changes or now - self.changes[-1][0] > STALE_S:
-            text, color = "no new frames", "#d03b3b"
+            self._set_status("no new frames", theme.CRITICAL)
         else:
-            (t0, s0, _), (t1, s1, _) = self.changes[0], self.changes[-1]
+            (t0, s0), (t1, s1) = self.changes[0], self.changes[-1]
             fps = (s1 - s0) / (t1 - t0) if t1 > t0 else 0.0
             w, h = self.img_size or (0, 0)
-            text, color = f"{w}x{h}  {fps:.1f} fps", "#8a8a85"
-        if self.status.text() != text:
-            self.status.setText(text)
-            self.status.setStyleSheet(f"color: {color}")
+            self._set_status(f"{w}\u00d7{h} \u00b7 {fps:.1f} fps", theme.MUTED)
 
     def _overlays(self, data):
         for pool in (self.scatters, self.curves, self.texts, self.marks):
@@ -183,7 +211,7 @@ class CameraView(QWidget):
     def _error(self, name, e):
         if str(e) != self.errors.get(name):
             self.errors[name] = str(e)
-            self.ctx.events.add("warn", "station", f"{self.cam_name} overlay {name!r} failed: {e}")
+            self.ctx.events.add("warn", "station", f"{self.channel} overlay {name!r} failed: {e}")
             self.checks[name].setToolTip(f"failed: {e}")
 
     def _draw(self, p, to_view):
@@ -218,24 +246,86 @@ class CameraView(QWidget):
                 t.setPos(uv[0] + p.size / 4, uv[1] - p.size / 4)
 
 
-class CamerasDock(StationDock):
-    TITLE, AREA = "Cameras", Qt.RightDockWidgetArea
+class CamerasDock(StationCard):
+    TITLE = "Cameras"
     MIN_PERIOD_S = 1 / 30
+    MODES = (("color", "Colour"), ("depth", "Depth"), ("both", "Both"))
 
     def __init__(self, ctx):
         super().__init__(ctx)
+        self.mode = "color"
+        self.add_header_widget(theme.segmented(list(self.MODES), self.mode, self._set_mode))
+
         w = QWidget()
-        grid = QGridLayout(w)
-        grid.setContentsMargins(2, 2, 2, 2)
-        self.views = []
-        cols = len(ctx.cameras) if len(ctx.cameras) <= 2 else 2
-        for i, cam in enumerate(ctx.cameras):
-            v = CameraView(ctx, cam, ctx.labels.get(cam, cam))
-            grid.addWidget(v, i // max(cols, 1), i % max(cols, 1))
-            self.views.append(v)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+
+        # overlay switches, shared by every image
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(14)
+        self.checks = {}
+        has_model = bool(ctx.cams)
+        for name, ov in overlays.OVERLAYS.items():
+            cb = QCheckBox(name)
+            cb.setStyleSheet(f"QCheckBox {{ color: {theme.INK_2}; font-size: 12px; }}"
+                             f"QCheckBox:disabled {{ color: {theme.AXIS}; }}")
+            cb.setChecked(ov.default and has_model)
+            cb.setEnabled(has_model)
+            cb.setToolTip(ov.tooltip)
+            cb.toggled.connect(lambda *_: self._force())
+            row.addWidget(cb)
+            self.checks[name] = cb
+        row.addStretch(1)
+        lay.addLayout(row)
+        uncal = [ctx.labels.get(c, c) for c in ctx.cameras if c not in ctx.cams]
+        if not has_model:
+            lay.addWidget(theme.hint("No camera calibration loaded: overlays off."))
+        elif uncal:
+            lay.addWidget(theme.hint(f"No calibration for {', '.join(uncal)}: no overlays there."))
+
+        self.grid = QGridLayout()
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setHorizontalSpacing(10)
+        self.grid.setVerticalSpacing(10)
+        lay.addLayout(self.grid)
+        lay.addStretch(1)
+
+        self.views = {}    # (cam, kind) -> CameraView
+        for cam in ctx.cameras:
+            for kind in ("color", "depth"):
+                self.views[cam, kind] = CameraView(ctx, cam, ctx.labels.get(cam, cam), kind, self.checks)
         if not self.views:
-            grid.addWidget(QLabel("no cameras in use (cameras.use)"), 0, 0)
+            lay.insertWidget(0, theme.hint("No cameras in use (cameras.use)."))
+        self._layout()
         self.setWidget(w)
+
+    def _active(self):
+        kinds = ("color", "depth") if self.mode == "both" else (self.mode,)
+        return [self.views[cam, k] for cam in self.ctx.cameras for k in kinds]
+
+    def _layout(self):
+        for v in self.views.values():
+            self.grid.removeWidget(v)
+            v.setVisible(False)
+        both = self.mode == "both"
+        for col in range(2):
+            self.grid.setColumnStretch(col, 1 if (both or col == 0) else 0)
+        for i, v in enumerate(self._active()):
+            self.grid.addWidget(v, *((i // 2, i % 2) if both else (i, 0)))
+            v.setVisible(True)
+            v.force()
+
+    def _set_mode(self, mode):
+        if mode != self.mode:
+            self.mode = mode
+            self._layout()
+            self._last_refresh = 0.0
+
+    def _force(self):
+        for v in self.views.values():
+            v.force()
 
     def overlay_data(self, now):
         ctx = self.ctx
@@ -255,5 +345,5 @@ class CamerasDock(StationDock):
         if not self.views:
             return
         data = self.overlay_data(now) if self.ctx.cams else {}
-        for v in self.views:
+        for v in self._active():
             v.refresh(now, data)

@@ -118,10 +118,10 @@ nodes). No linter, formatter or tests are configured.
   file, `station:=false` skips it; closing it leaves the nodes running). `bridge.py` (`StationBridge`, node name
   `"station"`) on a SingleThreadedExecutor thread fills ROS-free buffers (`buffers.SeriesStore`,
   `monitor.HealthBoard`, `bridge.EventLog`, `latest_image`, `latest_objects`); a QTimer at `station.gui_hz`
-  refreshes the visible panels. `context.StationContext` = what panels get (conf, buffers, `cams` =
+  refreshes the cards on screen. Layout = the old web dashboard's card grid (Policy | Cameras | Arm, Topic health | Cameras | Hand, Policy metrics, Events) in a scroll area under a fixed header (pills, E-STOP); look in `theme.py` (old palette + helpers: legend, readout, pill, segmented, mini_chart). `context.StationContext` = what panels get (conf, buffers, `cams` =
   `CameraModel` per camera in use, `robot_hand`, `prompts`, `run_command(target, cmd)` on worker threads).
-  Panels = `views/*` `StationDock` subclasses listed in `app.DOCKS` ("module:Class"; a missing module shows a
-  placeholder): Control (policy Preview/Start/Stop/Home/Reset, Start/Home confirm; tracker; hand torque/estop),
+  Panels = `views/*` `StationCard` subclasses placed by `app.CARDS` ("module:Class" -> grid cell; a missing module
+  shows a placeholder): Control (policy Preview/Start/Stop/Home/Reset, Start/Home confirm; tracker; hand torque/estop),
   Cameras (`views/cameras.py`, overlays from `overlays.py`: `@overlay("Name") def fn(cam, data) -> [Points |
   Marker | Polyline]`, `project_base(cam, P_base)`; first ones: object points, centroids, robot keypoints),
   Robot 3D + Hand (`views/robot3d.py`, `views/hand.py`, FK in `robot_model.py` + `kinematics.urdf.link_frames`,

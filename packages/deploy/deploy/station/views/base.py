@@ -85,4 +85,3 @@ class StationCard(QFrame):
         pass
 
 
-StationDock = StationCard   # old name, kept for one commit

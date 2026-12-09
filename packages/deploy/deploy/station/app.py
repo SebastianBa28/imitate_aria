@@ -22,7 +22,7 @@ from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 from rclpy.signals import SignalHandlerOptions
 
 import pyqtgraph as pg
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QEvent, QSettings, Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QLabel, QMainWindow, QPushButton, QScrollArea,
                                QSizePolicy, QVBoxLayout, QWidget)
@@ -64,7 +64,7 @@ class Placeholder(StationCard):
         super().__init__(ctx)
         label = QLabel(why)
         label.setAlignment(Qt.AlignCenter)
-        label.setStyleSheet("color: #8a8a85")
+        label.setStyleSheet(f"color: {theme.MUTED}")
         self.setWidget(label)
 
 
@@ -93,30 +93,55 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"imitate_aria station · ROS domain {ctx.domain}"
                             + ("  ·  ROBOT LIVE (domain 7)" if ctx.domain == "7" else ""))
 
-        # header (fixed, always visible): title, banner, E-STOP. The "shell" agent styles it like the old page.
+        # header (fixed, always visible), like the old page's top bar: brand, pills, E-STOP; banner row below
         top = QWidget()
         tl = QVBoxLayout(top)
         tl.setContentsMargins(0, 0, 0, 0)
         tl.setSpacing(0)
         head = QWidget()
+        head.setObjectName("header")
+        head.setAttribute(Qt.WA_StyledBackground, True)
         hl = QHBoxLayout(head)
-        hl.setContentsMargins(24, 10, 24, 10)
-        title = QLabel(f"<b>imitate_aria station</b><br><span style='color:{theme.MUTED}; font-family:monospace; "
-                       f"font-size:12px'>{ctx.conf['policy']['plugin']} @ {ctx.conf['policy']['hz']} Hz</span>")
-        hl.addWidget(title)
+        hl.setContentsMargins(16, 10, 16, 10)
+        hl.setSpacing(16)
+        brand = QVBoxLayout()
+        brand.setSpacing(0)
+        name = QLabel("imitate_aria station")
+        name.setObjectName("brand")
+        sub = QLabel(f"{ctx.conf['policy']['plugin']} @ {ctx.conf['policy']['hz']} Hz")
+        sub.setObjectName("brandSub")
+        sub.setFont(theme.mono_font(12))
+        brand.addWidget(name)
+        brand.addWidget(sub)
+        hl.addLayout(brand)
         self.pill_conn, self.pill_policy = theme.pill("Connected"), theme.pill("Policy: –")
-        hl.addWidget(self.pill_conn)
-        hl.addWidget(self.pill_policy)
+        pills = QHBoxLayout()
+        pills.setSpacing(8)
+        for p in (self.pill_conn, self.pill_policy):
+            pills.addWidget(p, 0, Qt.AlignVCenter)
+        hl.addLayout(pills)
         hl.addStretch(1)
-        stop = QPushButton("E-STOP  (Esc)")
-        stop.setStyleSheet(f"background: {theme.CRITICAL}; color: white; font-weight: bold; font-size: 16px;"
-                           "padding: 8px 22px; border-radius: 8px;")
+        stop = QPushButton()
+        stop.setObjectName("estop")
+        stop.setToolTip("Stop the policy and e-stop the hand (Esc, anywhere in the window)")
+        sl = QHBoxLayout(stop)
+        sl.setContentsMargins(22, 0, 16, 2)
+        sl.setSpacing(10)
+        for text, obj in (("E-STOP", "estopText"), ("Esc", "kbd")):
+            lab = QLabel(text)
+            lab.setObjectName(obj)
+            lab.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            sl.addWidget(lab, 0, Qt.AlignVCenter)
+        stop.setMinimumSize(150, 46)
+        stop.setCursor(Qt.PointingHandCursor)
         stop.clicked.connect(self.estop)
         hl.addWidget(stop)
         tl.addWidget(head)
         self.banner = QLabel("")
+        self.banner.setObjectName("banner")
         self.banner.setAlignment(Qt.AlignCenter)
-        self.banner.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.banner.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.banner.setMinimumHeight(28)
         self.banner.hide()
         tl.addWidget(self.banner)
 
@@ -124,22 +149,20 @@ class MainWindow(QMainWindow):
         page = QWidget()
         page.setObjectName("page")
         grid = QGridLayout(page)
-        grid.setContentsMargins(24, 16, 24, 24)
-        grid.setSpacing(16)
-        grid.setColumnStretch(0, 0)
+        grid.setContentsMargins(16, 12, 16, 24)          # style.css .grid: padding 12px 16px 24px, gap 12px
+        grid.setSpacing(12)
         grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(2, 0)
-        grid.setColumnMinimumWidth(0, 260)
-        grid.setColumnMinimumWidth(2, 320)
-        self.docks = []
+        grid.setRowStretch(max(p[0] + p[2] for p in CARDS.values()), 1)   # spare height below the last card
+        self.docks, self._side = [], []
         for spec, pos in CARDS.items():
             d = make_dock(spec, ctx)
-            if pos[1] == 0 and pos[3] == 1:
-                d.setMaximumWidth(320)
-            if pos[1] == 2:
-                d.setMaximumWidth(420)
+            if pos[3] == 1 and pos[1] in (0, 2):
+                self._side.append((d, pos[1]))
+            if pos[2] > 1:      # the camera: as tall as the side cards it spans, its own hint doesn't grow the rows
+                d.setSizePolicy(d.sizePolicy().horizontalPolicy(), QSizePolicy.Ignored)
             grid.addWidget(d, *pos)
             self.docks.append(d)
+        page.installEventFilter(self)
         self.page_grid = grid
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -161,6 +184,28 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(int(1000 / float(ctx.conf["station"].get("gui_hz", 30))))
 
+    # columns like the CSS grid "minmax(260px, 320px) minmax(0, 1fr) minmax(320px, 420px)": the side columns
+    # take their maximum while the camera column keeps >= CAMERA_MIN, then shrink towards their minimum
+    SIDE_W = {0: (260, 320), 2: (320, 420)}
+    CAMERA_MIN = 300
+
+    def eventFilter(self, obj, e):  # noqa: N802
+        if e.type() == QEvent.Resize and obj is self.page_grid.parentWidget():
+            self._layout_columns(e.size().width())
+        return False
+
+    def _layout_columns(self, width):
+        m = self.page_grid.contentsMargins()
+        avail = width - m.left() - m.right() - 2 * self.page_grid.horizontalSpacing() - self.CAMERA_MIN
+        lo, hi = sum(v[0] for v in self.SIDE_W.values()), sum(v[1] for v in self.SIDE_W.values())
+        f = min(max((avail - lo) / (hi - lo), 0.0), 1.0)
+        for col, (a, b) in self.SIDE_W.items():
+            w = int(a + f * (b - a))
+            self.page_grid.setColumnMinimumWidth(col, w)
+            for d, c in self._side:
+                if c == col:
+                    d.setFixedWidth(w)
+
     def estop(self):
         self.ctx.run_command("all", "estop")
 
@@ -172,15 +217,16 @@ class MainWindow(QMainWindow):
         live = t_last is not None and now - t_last < 2.0
         self.pill_conn.set("Connected" if live else "No data", theme.GOOD if live else theme.MUTED)
         text, style = {
-            "running": ("RUNNING: the policy is moving the robot", "background: #d03b3b; color: white;"),
-            "homing": ("HOMING: the robot is moving", "background: #d98a1c; color: white;"),
+            "running": ("RUNNING: the policy is moving the robot", f"background: {theme.CRITICAL}; color: white;"),
+            "homing": ("HOMING: the robot is moving", f"background: {theme.CRITICAL}; color: white;"),
             "preview": ("PREVIEW: the policy runs, the robot does not move", f"background: {theme.S3}; color: white;"),
-            "fault": (f"FAULT: {(self.ctx.bridge.policy_state or {}).get('message', '')}", "background: #fbe3e3; color: #a02020;"),
+            "fault": (f"FAULT: {(self.ctx.bridge.policy_state or {}).get('message', '')}",
+                      f"background: {theme.CRITICAL}; color: white;"),
         }.get(status, ("", ""))
         self.banner.setVisible(bool(text))
         if self.banner.text() != text:
             self.banner.setText(text)
-            self.banner.setStyleSheet(style + " font-weight: bold; padding: 6px")
+            self.banner.setStyleSheet(style)
         try:
             derived.update(self.ctx, now)   # tracking-error series for the metrics, even with the 3D panels hidden
         except Exception:  # noqa: BLE001

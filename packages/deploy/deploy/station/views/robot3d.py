@@ -1,8 +1,10 @@
-"""Robot 3D: the Panda + ORCA meshes at the measured joints, end-effector markers and trails, the workspace and the
-tracked object points, in the robot base frame (the controller's "world"). Port of the web dashboard's Arm card
-(app.js drawArm, mesh3d.js). Drag to rotate, wheel to zoom, double-click to reset the view.
+"""Arm card: the Panda + ORCA meshes at the measured joints, end-effector markers and trails, the workspace and the
+tracked object points, in the robot base frame (the controller's "world"), with the old dashboard's readouts, error
+chart and hint under the view. Port of the web dashboard's Arm card (app.js drawArm, mesh3d.js). Drag to rotate,
+wheel to zoom, double-click to reset the view.
 
-Colours: blue = measured, orange = commanded, green = the policy's target (only in Preview/Running and < 1 s old).
+Colours (theme.S1/S2/S3, as in the header legend): blue = measured, orange = commanded, green = the policy's target
+(only in Preview/Running and < 1 s old).
 """
 import math
 
@@ -11,23 +13,32 @@ import pyqtgraph.opengl as gl
 from OpenGL import GL
 from pyqtgraph.opengl.GLGraphicsItem import GLOptions
 from pyqtgraph.opengl import shaders
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QFont, QMatrix4x4
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtCore import QPointF, QRectF
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QMatrix4x4, QVector3D
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
-from deploy.station import derived, robot_model
-from deploy.station.views.base import StationDock
-from kinematics import hand
+from deploy.station import derived, overlays, robot_model, theme
+from deploy.station.views.base import StationCard
+from kinematics import contract, hand
 
 TRAIL_S = 3.0             # end-effector trails
 PREVIEW_MAX_AGE_S = 1.0   # policy targets older than this are not drawn
-BG = (246, 246, 243)
-MEASURED = (0.16, 0.42, 0.80, 1.0)
-COMMANDED = (0.90, 0.50, 0.10, 1.0)
-POLICY = (0.16, 0.62, 0.36, 1.0)
-GRID = (205, 205, 200, 255)   # GLGridItem takes 0-255 (mkColor)
+CHART_S = 10.0            # error charts: the last 10 s
+CHART_PERIOD_S = 0.1      # redraw them at most at 10 Hz
+
+
+def rgba(hex_color, alpha=1.0):
+    c = QColor(hex_color)
+    return (c.redF(), c.greenF(), c.blueF(), alpha)
+
+
+BG = QColor(theme.SURFACE_2)
+MEASURED = rgba(theme.S1)
+COMMANDED = rgba(theme.S2)
+POLICY = rgba(theme.S3)
+GRID = (203, 202, 194, 255)   # GLGridItem takes 0-255 (mkColor)
 WORKSPACE = (0.45, 0.45, 0.43, 1.0)
-OBJECT_COLORS = [(0.95, 0.55, 0.10), (0.20, 0.45, 0.85), (0.60, 0.30, 0.75), (0.20, 0.65, 0.55)]  # by obj_id
+OBJECT_COLORS = [tuple(x / 255 for x in c) for c in overlays.OBJECT_COLORS]   # by obj_id, same as the camera overlays
 
 # two-sided Lambert with per-vertex colours, light from the viewer (a little above and right); decimated meshes
 # may have flipped faces, hence abs() (as in web/mesh3d.js)
@@ -100,16 +111,122 @@ def dashed_box(lo, hi, dash=0.02):
     return np.array(segs)
 
 
-def make_view(center, distance, elevation, azimuth):
-    view = gl.GLViewWidget()
-    view.setBackgroundColor(BG)
-    home = dict(pos=center, distance=distance, elevation=elevation, azimuth=azimuth)
-    view.setCameraPosition(**home)
+class Label(gl.GLTextItem):
+    """Text next to a 3D point, shifted on screen by a pixel offset (like the old page's labelDy): dx px beside the
+    point (side "right", or "left" = ending dx px before it), dy px below it (negative = above). The View moves
+    overlapping labels apart before each frame."""
 
-    def reset(_e=None):
-        view.setCameraPosition(**home)
-    view.mouseDoubleClickEvent = reset
-    return view
+    def __init__(self, color, text="", dx=9, dy=4, side="right"):
+        super().__init__(glOptions="translucent", font=QFont("Sans", 9), color=QColor(color), text=text)
+        self.dx, self.dy, self.side = dx, dy, side
+        self.shift = (dx, dy)
+
+    def align_text(self, pos):
+        return QPointF(pos.x() + self.shift[0], pos.y() + self.shift[1])
+
+    def place(self, p, text=None, dy=None, side=None):
+        if text is not None:
+            self.text = text
+        if dy is not None:
+            self.dy = dy
+        if side is not None:
+            self.side = side
+        self.setData(pos=np.asarray(p, float))
+
+
+def layout_labels(labels):
+    """Sets each label's on-screen shift: its preferred offset, moved down past the labels placed before it that it
+    would overlap (first come = keeps its place). Screen space, so it follows the camera."""
+    placed = []
+    for lab in labels:
+        if not lab.visible() or not lab.text:
+            continue
+        p = lab.compute_projection().map(QVector3D(*lab.pos)).toPointF()
+        r = QFontMetrics(lab.font).tightBoundingRect(lab.text)
+        w, h = r.width(), max(r.height(), 9)
+        dx = lab.dx if lab.side == "right" else -lab.dx - w
+        box = QRectF(p.x() + dx, p.y() + lab.dy - h, w, h).adjusted(-2, -2, 2, 2)
+        for _ in range(len(placed) + 1):
+            hit = next((b for b in placed if b.intersects(box)), None)
+            if hit is None:
+                break
+            box.translate(0, hit.bottom() - box.top() + 1)
+        placed.append(box)
+        lab.shift = (dx, box.bottom() - 2 - p.y())
+
+
+class View(gl.GLViewWidget):
+    """GL view on the card's grey box; double-click resets the camera; lays out its Labels before each frame."""
+
+    def __init__(self, center, distance, elevation, azimuth):
+        super().__init__()
+        self.setBackgroundColor(BG)
+        self.home = dict(pos=center, distance=distance, elevation=elevation, azimuth=azimuth)
+        self.setCameraPosition(**self.home)
+        self.labels = []
+
+    def add_label(self, lab):
+        self.addItem(lab)
+        self.labels.append(lab)
+        return lab
+
+    def mouseDoubleClickEvent(self, _e):  # noqa: N802
+        self.setCameraPosition(**self.home)
+
+    def paint(self, *, region, viewport, useItemNames=False):  # noqa: N803
+        if self.labels and not useItemNames:
+            self.setProjection(region, viewport)
+            self.setModelview()
+            layout_labels(self.labels)
+        super().paint(region=region, viewport=viewport, useItemNames=useItemNames)
+
+
+def make_view(center, distance, elevation, azimuth):
+    return View(center, distance, elevation, azimuth)
+
+
+def framed(view, height):
+    """The view in a rounded SURFACE_2 box (the old page's .skel), fixed height."""
+    box = QFrame()
+    box.setObjectName("glBox")
+    box.setStyleSheet(f"QFrame#glBox {{ background: {theme.SURFACE_2}; border: none; border-radius: 6px; }}")
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(4, 4, 4, 4)
+    lay.addWidget(view)
+    box.setFixedHeight(height)
+    return box
+
+
+def card_body(view_box, readouts, chart, hint):
+    """View, a row of three readouts, the error chart and the hint, top-aligned (the old card's order)."""
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 2, 0, 0)
+    lay.setSpacing(6)
+    lay.addWidget(view_box)
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 2, 0, 0)
+    row.setSpacing(6)
+    for r in readouts:
+        row.addWidget(r, 1)
+    lay.addLayout(row)
+    lay.addWidget(chart)
+    lay.addWidget(hint)
+    lay.addStretch(1)
+    return w
+
+
+def error_chart(title):
+    chart = theme.mini_chart(title, "mm", theme.S2, height=64)
+    chart.set_span(CHART_S)   # x = the last CHART_S seconds, ticks "-10s ... now"
+    return chart
+
+
+def update_chart(chart, store, name, now):
+    """chart <- the last CHART_S s of a derived error series (m), in mm against seconds before now."""
+    t, v = store.window(name, now - CHART_S)
+    y = np.asarray(v, float).reshape(len(t), -1)[:, 0] * 1000 if len(t) else np.empty(0)
+    chart.set(np.asarray(t, float) - now, y, f"{y[-1]:.1f} mm" if len(y) and np.isfinite(y[-1]) else "–")
 
 
 # markers drawn over the meshes (no depth test), like the web dashboard's 2D overlay; add them after the meshes
@@ -128,21 +245,19 @@ def _opts(overlay):
     return OVERLAY if overlay else "translucent"
 
 
-def text(**kw):
-    return gl.GLTextItem(glOptions="translucent", font=QFont("Sans", 9), **kw)
-
-
-class Robot3DDock(StationDock):
-    TITLE, AREA = "Robot 3D", Qt.RightDockWidgetArea
+class Robot3DDock(StationCard):
+    TITLE = "Arm"
+    GRID = (0, 2, 1, 1)
 
     def __init__(self, ctx):
         super().__init__(ctx)
-        from PySide6.QtGui import QVector3D
+        self.add_header_widget(theme.legend([("measured", theme.S1), ("commanded", theme.S2),
+                                             ("policy target", theme.S3)]))
         self.model = robot_model.for_context(ctx)
         ws = ctx.conf["arm"]["workspace"]
         cx = 0.5 * (ws["x"][0] + ws["x"][1])
         # the operator's view: behind the base looking along +x, a little from the robot's right, from above
-        self.view = make_view(QVector3D(cx, 0.0, 0.15), 2.0, 38, 205)
+        self.view = make_view(QVector3D(cx, 0.0, 0.15), 1.9, 34, 205)
         v = self.view
 
         grid = gl.GLGridItem(color=GRID, glOptions="translucent")
@@ -152,7 +267,6 @@ class Robot3DDock(StationDock):
         v.addItem(grid)
         for axis, c in zip(np.eye(3), [(0.85, 0.2, 0.2, 1), (0.2, 0.65, 0.2, 1), (0.2, 0.35, 0.85, 1)]):
             v.addItem(line(pos=np.array([np.zeros(3), 0.12 * axis]), color=c, width=2.5, mode="lines"))
-        v.addItem(text(pos=(0.0, -0.05, -0.03), text="base", color=QColor(120, 120, 115)))
         v.addItem(line(pos=dashed_box([ws["x"][0], ws["y"][0], ws["z"][0]], [ws["x"][1], ws["y"][1], ws["z"][1]]),
                        color=WORKSPACE, width=1, mode="lines"))
 
@@ -177,44 +291,34 @@ class Robot3DDock(StationDock):
         self.markers = dots(True, size=10)
         for it in (self.trail_meas, self.trail_cmd, self.err_line, self.markers):
             v.addItem(it)
-        self.labels = {k: text(color=QColor(*(int(255 * x) for x in col[:3])))
-                       for k, col in (("ee", MEASURED), ("cmd", COMMANDED), ("policy", POLICY))}
-        for it in self.labels.values():
-            v.addItem(it)
 
         self.obj_points = dots(size=4)
         self.obj_centroids = dots(True, size=14)
         v.addItem(self.obj_points)
         v.addItem(self.obj_centroids)
+
+        # labels, in layout priority order (earlier ones keep their place, later ones move down past them);
+        # dy as the old page: end effector below its dot, commanded/policy above theirs
+        self.labels = {"ee": v.add_label(Label(theme.S1, dy=14)),
+                       "cmd": v.add_label(Label(theme.S2, dy=-8)),
+                       "policy": v.add_label(Label(theme.S3, dy=-8))}
+        v.add_label(Label(theme.MUTED, "base", dy=12)).place((0.0, 0.0, 0.0))
         self.obj_labels = []
 
-        w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(v, 1)
-        row = QHBoxLayout()
-        row.setContentsMargins(6, 2, 6, 4)
-        self.r_err, self.r_lag, self.r_age, self.hint = QLabel("–"), QLabel("–"), QLabel("–"), QLabel("")
-        for title, lab in (("cmd − measured", self.r_err), ("lag", self.r_lag), ("last command", self.r_age)):
-            t = QLabel(title)
-            t.setStyleSheet("color: #8a8a85")
-            row.addWidget(t)
-            row.addWidget(lab)
-            row.addSpacing(14)
-        row.addStretch(1)
-        lay.addLayout(row)
-        self.hint.setStyleSheet("color: #8a8a85; padding: 0 6px 4px 6px")
-        self.hint.setWordWrap(True)
-        lay.addWidget(self.hint)
-        self.setWidget(w)
+        self.r_err, self.r_lag, self.r_age = (theme.readout(t) for t in ("Cmd − measured", "Lag", "Last command"))
+        self.chart = error_chart("Cmd − measured")
+        self.hint = theme.hint("Drag to rotate, double-click to reset.")
+        self.setWidget(card_body(framed(v, 298), (self.r_err, self.r_lag, self.r_age), self.chart, self.hint))
         self._key = None
-        self._arm_mesh = [n for n in self.meshes if n.startswith("right_link")]
-        self._hand_mesh = [n for n in self.meshes if n not in self._arm_mesh]
+        self._chart_t = -math.inf
 
     # --- refresh ---------------------------------------------------------------------------------
     def refresh(self, now):
         ctx, store = self.ctx, self.ctx.store
         derived.update(ctx, now)
+        if now - self._chart_t >= CHART_PERIOD_S:
+            self._chart_t = now
+            update_chart(self.chart, store, "derived.arm_err", now)
         q_t, q = store.last("arm.q")
         m_t, m = store.last("arm.pos")
         c_t, c = store.last("arm.cmd")
@@ -267,7 +371,7 @@ class Robot3DDock(StationDock):
                 pts.append(p)
                 cols.append(col)
                 sizes.append(size)
-                lab.setData(pos=np.asarray(p, float) + [0, 0, 0.03 if k == "ee" else -0.04], text=label)
+                lab.place(p, label)
         self.markers.setVisible(bool(pts))
         if pts:
             self.markers.setData(pos=np.array(pts), color=np.array(cols), size=np.array(sizes, float))
@@ -276,15 +380,18 @@ class Robot3DDock(StationDock):
 
         # readouts
         measured = m if finite(m) else ee
-        self.r_err.setText(f"{np.linalg.norm(c - measured) * 1000:.1f} mm" if has_cmd and measured is not None else "–")
+        self.r_err.set(f"{np.linalg.norm(c - measured) * 1000:.1f} mm" if has_cmd and measured is not None else "–")
         lag = derived.arm_lag(store, measured, m_t if m_t is not None else now) if has_cmd else None
-        self.r_lag.setText("–" if not has_cmd else "settled" if lag is None else
-                           "> 3 s / off path" if math.isinf(lag) else f"{lag * 1000:.0f} ms")
-        self.r_age.setText(age_text(c_t, now))
-        self.hint.setText("No arm data: is the arm controller running?" if q is None and m is None
-                          else "No joint angles (arm.q): showing the end effector only." if links is None
-                          else "No commands yet: they are sent while a policy runs (Start)." if not has_cmd
-                          else "Drag to rotate, wheel to zoom, double-click to reset.")
+        self.r_lag.set("–" if not has_cmd else "settled" if lag is None else
+                       "> 3 s / off path" if math.isinf(lag) else f"{lag * 1000:.0f} ms")
+        self.r_age.set(age_text(c_t, now))
+        hint = ("No arm data: is the arm controller running?" if q is None and m is None
+                else f"No joint angles on {contract.ARM_JOINT_STATE}: showing the end effector only." if links is None
+                else "No commands yet: they are sent while a policy runs (Start). Drag to rotate, double-click to "
+                     "reset." if not has_cmd
+                else "Drag to rotate, double-click to reset.")
+        if self.hint.text() != hint:
+            self.hint.setText(hint)
 
     @staticmethod
     def _set_line(item, pts):
@@ -323,13 +430,11 @@ class Robot3DDock(StationDock):
         if cents:
             self.obj_centroids.setData(pos=np.array(cents), color=np.array(cols), size=14)
         while len(self.obj_labels) < len(cents):
-            lab = text(color=QColor(60, 60, 55))
-            self.view.addItem(lab)
-            self.obj_labels.append(lab)
+            self.obj_labels.append(self.view.add_label(Label(theme.INK_2, dx=11, dy=5)))
         for i, lab in enumerate(self.obj_labels):
             lab.setVisible(i < len(cents))
             if i < len(cents):
-                lab.setData(pos=cents[i] + [0, 0, 0.04 + 0.04 * i], text=names[i])   # staggered: no overlap
+                lab.place(cents[i], names[i])   # beside the centroid; View.paint moves overlapping ones apart
 
     def grab_gl(self, path):
         self.view.grabFramebuffer().save(path)
