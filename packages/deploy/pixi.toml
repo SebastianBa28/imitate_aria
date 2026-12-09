@@ -54,6 +54,58 @@ torch = { version = ">=2.7", index = "https://download.pytorch.org/whl/cu128" }
 torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu128" }
 transformers = ">=4.56"   # Grounding DINO + SAM 2 (Sam2Model); weights in the HF cache
 
+# --- FoundationPose (branch foundationpose): mesh-based 6D object tracking -----------------------
+# The repo is cloned to <repo>/third_party/FoundationPose (gitignored); its CUDA extensions (nvdiffrast,
+# pytorch3d, mycpp) are built in this env for sm_120 by `pixi run -e pose build-fp` (CUDA 12.8 toolkit from
+# conda-forge, matching the torch cu128 wheels). kaolin is not installed: only the model-free path uses it.
+[feature.pose.system-requirements]
+libc = "2.35"                   # open3d 0.19 wheels are manylinux_2_35 (Ubuntu 24.04: glibc 2.39)
+
+[feature.pose.dependencies]
+cuda-nvcc = "12.8.*"
+cuda-cudart-dev = "12.8.*"
+cuda-nvrtc-dev = "12.8.*"
+cuda-profiler-api = "12.8.*"
+libcublas-dev = "12.*"
+libcusparse-dev = "12.*"
+libcusolver-dev = "11.*"
+libcurand-dev = "10.*"
+gxx = "13.*"
+cmake = "*"
+ninja = "*"
+eigen = "*"
+libboost-devel = "*"
+pybind11 = "*"
+pip = "*"
+
+[feature.pose.pypi-dependencies]
+trimesh = "*"
+open3d = "*"
+warp-lang = "*"
+kornia = ">=0.7"
+omegaconf = ">=2.3"
+ruamel-yaml = ">=0.18"
+transformations = "*"
+imageio = "*"
+h5py = "*"
+joblib = "*"
+scikit-learn = "*"
+scikit-image = "*"
+psutil = "*"
+tqdm = "*"
+pandas = "*"
+matplotlib = "*"
+gdown = "*"               # the weights and demo data are Google Drive folders
+
+[feature.pose.activation.env]
+CUDA_HOME = "$CONDA_PREFIX"
+TORCH_CUDA_ARCH_LIST = "12.0"
+FP_ROOT = "$PIXI_PROJECT_ROOT/../../third_party/FoundationPose"
+PYTORCH_ALLOC_CONF = "expandable_segments:True"   # less fragmentation on the 8 GB GPU
+
+[feature.pose.tasks]
+build-fp = { cmd = "bash tools/build_foundationpose.sh" }
+
 [feature.hw.tasks]
 # live calibration (packages/calibrate): opens the OAKs itself, so stop oak_node first
 calib-cams = "python -m calibrate.cams"
@@ -66,6 +118,7 @@ real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = 
 default = { solve-group = "main" }
 hw = { features = ["hw"], solve-group = "main" }
 station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
+pose = { features = ["hw", "vision", "pose"], solve-group = "pose" }   # FoundationPose (CUDA toolkit, built extensions)
 
 [tasks]
 # ROS domain 7 = the Franka controller's (multipanda_ros2 on the NUC)
