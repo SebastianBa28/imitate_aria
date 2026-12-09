@@ -20,6 +20,7 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
 import rclpy
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -36,12 +37,14 @@ from deploy.station.camera import DEPTH_RANGE_MM, CameraEncoder
 from deploy.station.monitor import HealthBoard
 from kinematics import contract, hand
 from kinematics.arm_kinematics import Panda
-from kinematics.orca_kinematics import FINGERS, OrcaHand
-from kinematics.urdf import chain_json
+from kinematics.hand_points import flange_to_palm
+from kinematics.orca_kinematics import FINGERS, URDF_PATH, OrcaHand
+from kinematics.urdf import chain_json, load_joints
 
 CONF = cfg.load()
 SC = CONF["station"]
 WEB_DIR = cfg.DEPLOY_ROOT.parent / "dashboard" / "web"   # static page, no build step
+ROBOT_ASSETS = cfg.DEPLOY_ROOT / "assets" / "robot"      # robot meshes for the Arm card (web/mesh3d.js), served at /robot
 CAMS = camera_names(CONF)   # cameras.use (the cameras oak_node opens), else all of contract.CAMERAS
 # binary WS channel byte: <cam>.color / <cam>.depth for each camera in CAMS, in order (0, 1, 2, ...)
 CHANNELS = {f"{cam}.{kind}": i for i, (cam, kind) in
@@ -54,7 +57,13 @@ DOMAIN = os.environ.get("ROS_DOMAIN_ID", "0")
 
 
 def kinematics():
-    """Joint chains for the dashboard's skeleton views (FK runs in the browser, web/skeleton.js)."""
+    """Joint chains for the dashboard's robot views (FK runs in the browser, web/skeleton.js + web/mesh3d.js).
+
+    arm.chain: the Panda chain (joints carry `child` link names and `q` = index into arm.q, -1 for fixed).
+    arm.T_flange_tower: the ORCA tower (forearm + tower, fixed to the flange through the adapter plate) in the
+    flange frame; arm.wrist: the ORCA wrist joint (tower -> palm), turning with hand.q[q]. So the drawn palm is
+    T_world_flange @ T_flange_tower @ wrist(hand.q) = hand_points.flange_to_palm(mount, wrist).
+    hand.fingers: the finger chains from the palm (hand.q indices)."""
     orca = OrcaHand()
     fingers = {}
     for f in FINGERS:
@@ -67,8 +76,13 @@ def kinematics():
     for j in arm:
         j["q"] = k if j["type"] == "revolute" else -1
         k += j["type"] == "revolute"
+    wj = next(j for j in load_joints(URDF_PATH) if j.child == "palm")   # the ORCA wrist joint
+    # flange_to_palm(mount, 0) = T_flange_tower @ wrist origin (the joint at 0 is its origin alone)
+    T_flange_tower = (flange_to_palm(CONF["arm"]["T_flange_mount"], 0.0) @ np.linalg.inv(wj.origin)).round(9).tolist()
+    wrist = chain_json([wj])
+    wrist[0]["q"] = orca.joint_index[wj.name]
     return {"arm": {"chain": arm, "joint_names": list(contract.ARM_JOINT_NAMES), "frame": contract.ARM_FRAME,
-                    "topic": contract.ARM_JOINT_STATE},
+                    "topic": contract.ARM_JOINT_STATE, "T_flange_tower": T_flange_tower, "wrist": wrist},
             "hand": {"fingers": fingers, "frame": "palm"}}
 
 
@@ -130,6 +144,8 @@ def get_config():
         "joint_names": list(hand.JOINT_NAMES),
         "joint_lower": hand.LOWER_RAD.tolist(),
         "joint_upper": hand.UPPER_RAD.tolist(),
+        "hand_neutral": hand.NEUTRAL_RAD.tolist(),
+        "robot_assets": ROBOT_ASSETS.exists(),
         "series": S.store.describe(),
         "expected_hz": EXPECTED_HZ,
         "history_s": SC["history_s"],
@@ -222,6 +238,8 @@ async def no_cache(request, call_next):
     return response
 
 
+if ROBOT_ASSETS.exists():
+    app.mount("/robot", StaticFiles(directory=ROBOT_ASSETS), name="robot")
 if (WEB_DIR / "index.html").exists():
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
 else:

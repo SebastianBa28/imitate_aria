@@ -53,3 +53,6 @@ packages/deploy/config/orca/calibration*.yaml
 # robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
 .pixi/
 *.egg-info/
+
+# robot meshes for the dashboard (3 MB; converted with tools/convert_robot_meshes.py on the tele-op branch)
+!packages/deploy/assets/robot/meshes.bin

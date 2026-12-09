@@ -64,6 +64,7 @@ def chain(joints, base, tip):
 
 
 def chain_json(joints):
-    """A chain for the dashboard (FK in the browser): [{name, type, origin (4x4 rows), axis}]."""
-    return [{"name": j.name, "type": j.type, "origin": np.round(j.origin, 9).tolist(), "axis": j.axis.tolist()}
-            for j in joints]
+    """A chain for the dashboard (FK in the browser): [{name, child, type, origin (4x4 rows), axis}]; `child` is
+    the link the joint moves (its visual mesh is drawn in that link's frame)."""
+    return [{"name": j.name, "child": j.child, "type": j.type, "origin": np.round(j.origin, 9).tolist(),
+             "axis": j.axis.tolist()} for j in joints]

@@ -124,7 +124,10 @@ nodes). No linter, formatter or tests are configured.
   offline). `app.js` = series store, WS client, panels (policy: Preview / Start / Stop / Home / Reset, Start asks
   for confirmation; tracker; hand; cameras; topic health; policy metrics; events); `chart.js` = canvas time series;
   `skeleton.js` = Arm and Hand cards (FK in the browser from `/api/config` `kinematics`; green policy targets while
-  previewing or running). Layout via CSS `grid-template-areas` (`style.css`). New metrics appear without frontend
+  previewing or running); `mesh3d.js` = the Arm card's robot meshes (plain WebGL under the 2D overlay, same camera):
+  Panda links + ORCA (tower fixed to the flange via `arm.T_flange_mount`, palm and fingers from `hand.q`), from
+  `packages/deploy/assets/robot/meshes.{bin,json}` served at `/robot` (converted from rwr_system's meshes by
+  `tools/convert_robot_meshes.py` on `tele-op`); the line skeleton when they're missing or WebGL fails. Layout via CSS `grid-template-areas` (`style.css`). New metrics appear without frontend
   changes (`METRIC_NAMES` gives nicer titles). Esc = E-stop (`all/estop`: stop policy + hand e-stop, which
   disconnects the hand until hand_node restarts). No login: keep `station.host: 127.0.0.1`.
 
@@ -197,4 +200,4 @@ nodes). No linter, formatter or tests are configured.
 - The demos' implied flange poses are mostly behind `arm.workspace` / unreachable for the Panda (offline check of
   all 54 episodes): expect the arm to be clipped.
 - Dashboard ideas: start/stop the Franka controller over SSH, a robot setup checklist panel, "Recover arm" button,
-  start-on-boot. Keep unlocking brakes a deliberate human action. The skeleton views have no meshes.
+  start-on-boot. Keep unlocking brakes a deliberate human action. The Hand card has no meshes (lines only).

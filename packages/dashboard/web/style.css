@@ -301,3 +301,8 @@ code { font: 12px var(--mono); }
 .readout dt { font-size: 11px; color: var(--muted); }
 .readout dd { margin: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chart.small { height: 80px; }
+
+/* Arm card: WebGL robot meshes (mesh3d.js) under the transparent 2D overlay canvas */
+.skel-stack { position: relative; background: var(--surface-2); border-radius: 6px; }
+.skel-stack .skel { background: transparent; position: relative; z-index: 1; }
+.skel-gl { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; border-radius: 6px; }

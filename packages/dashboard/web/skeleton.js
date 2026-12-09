@@ -5,7 +5,7 @@ import { cssColor } from "./chart.js";
 
 // --- kinematics -----------------------------------------------------------------------------
 // 4x4 matrices as flat row-major arrays of 16
-const mul = (a, b) => {
+export const mul = (a, b) => {
   const o = new Array(16);
   for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
     o[r * 4 + c] = a[r * 4] * b[c] + a[r * 4 + 1] * b[4 + c] + a[r * 4 + 2] * b[8 + c] + a[r * 4 + 3] * b[12 + c];
@@ -48,6 +48,23 @@ export function chainFrames(chain, q) {
     }
   }
   out.push(T);
+  return out;
+}
+
+/** Frames of the links a chain moves: {child link name: T_base_link (flat 4x4)}, i.e. after each joint's origin
+ * and rotation (where that link's visual mesh sits). null if a needed joint value is missing. */
+export function chainLinkFrames(chain, q) {
+  let T = IDENTITY;
+  const out = {};
+  for (const j of chain) {
+    T = mul(T, j.origin);
+    if (j.type === "revolute") {
+      const v = q[j.q];
+      if (v === null || v === undefined || !Number.isFinite(v)) return null;
+      T = mul(T, axisAngle(j.axis, v));
+    }
+    if (j.child) out[j.child] = T;
+  }
   return out;
 }
 
@@ -95,7 +112,9 @@ export class SkeletonView {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     const x1 = c * p[0] + s * p[1], y1 = -s * p[0] + c * p[1];   // yaw about z; y1 points away from the viewer
     const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
-    return [x1, -sp * y1 + cp * p[2]];                           // pitch: look down onto the scene
+    // pitch > 0 looks down onto the scene: further away (y1) is higher on screen. (This was -sp * y1 until
+    // 2026-11-28, which mirrored the view as if seen from below: rotations showed the wrong way round.)
+    return [x1, sp * y1 + cp * p[2]];
   }
 
   project(p) {

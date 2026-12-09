@@ -129,7 +129,9 @@
           <span><i style="--k: var(--s3)"></i>policy target</span>
         </span>
       </div>
-      <canvas id="arm-view" class="skel" aria-label="Arm skeleton from the joint angles, with the commanded end-effector position"></canvas>
+      <div class="skel-stack">   <!-- mesh3d.js puts a WebGL canvas (robot meshes) under the 2D overlay canvas -->
+        <canvas id="arm-view" class="skel" aria-label="Arm and hand from the joint angles (robot meshes when available), with the commanded end-effector position"></canvas>
+      </div>
       <dl class="readout">
         <div><dt>Cmd − measured</dt><dd id="arm-err" class="num">–</dd></div>
         <div><dt>Lag</dt><dd id="arm-lag" class="num" title="How long ago the arm's command was where the arm is now (searches the last 3 s of commands)">–</dd></div>
