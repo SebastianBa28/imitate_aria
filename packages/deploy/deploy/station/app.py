@@ -187,7 +187,7 @@ class MainWindow(QMainWindow):
 
     # columns like the CSS grid "minmax(260px, 320px) minmax(0, 1fr) minmax(320px, 420px)": the side columns
     # take their maximum while the camera column keeps >= CAMERA_MIN, then shrink towards their minimum
-    SIDE_W = {0: (260, 320), 2: (320, 420)}
+    SIDE_W = {0: (260, 320), 2: (320, 620)}   # right column (Arm, Hand) up to 620 px: the Arm view's predictions
     CAMERA_MIN = 300
 
     def eventFilter(self, obj, e):  # noqa: N802

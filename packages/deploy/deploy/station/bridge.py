@@ -65,6 +65,7 @@ class StationBridge(Node):
 
         self.policy_state = {}
         self.tracker_state = {}
+        self.policy_debug = None  # latest POLICY_DEBUG: (t received, {"status", "chunk" (T, K, 3), "target" (K, 3), "now" (K, 3)})
         self.robot_state = None   # latest arm controller state: {"t", "mode", "errors", "last_errors"}
         self.objects = None   # latest OBJECT_POINTS: (t received, stamp s, xyz (N, 3) base frame NaN = lost, obj_id (N,))
         self.channels = [f"{cam}.{kind}" for cam in self.cameras for kind in ("color", "depth")]
@@ -89,6 +90,7 @@ class StationBridge(Node):
         else:
             events.add("warn", "station", "franka_msgs not built (pixi run build-msgs): no arm robot mode")
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
+        self.create_subscription(String, contract.POLICY_DEBUG, self.on_policy_debug, 10)
         for cam in self.cameras:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
                 self.create_subscription(Image, topic, self.image_to(f"{cam}.{kind}", topic), SENSOR_QOS)
@@ -209,6 +211,26 @@ class StationBridge(Node):
             if state["mode"] == "reflex" and state["last_errors"]:
                 text += f" (last motion error: {', '.join(state['last_errors'])})"
             self.events.add("warn" if bad else "info", "arm", text)
+
+    def on_policy_debug(self, msg):
+        """policy_node's per-tick debug (PointTrackPolicy: the predicted chunk etc., robot base frame)."""
+        t = time.time()
+        self.health.tick(contract.POLICY_DEBUG, t)
+        try:
+            d = json.loads(msg.data)
+            out = {"status": d.get("status")}
+            for key, name in (("chunk", "chunk"), ("target", "target"), ("keypoints_now", "now")):
+                if key in d:
+                    out[name] = np.asarray(d[key], dtype=np.float64)
+        except (json.JSONDecodeError, ValueError):
+            return
+        with self._lock:
+            self.policy_debug = (t, out)
+
+    def latest_policy_debug(self):
+        """(t received, dict) of the newest /policy/debug, or None."""
+        with self._lock:
+            return self.policy_debug
 
     def on_objects(self, msg):
         t = time.time()

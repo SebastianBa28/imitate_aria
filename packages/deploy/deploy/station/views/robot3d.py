@@ -38,7 +38,10 @@ COMMANDED = rgba(theme.S2)
 POLICY = rgba(theme.S3)
 GRID = (203, 202, 194, 255)   # GLGridItem takes 0-255 (mkColor)
 WORKSPACE = (0.45, 0.45, 0.43, 1.0)
-OBJECT_COLORS = [tuple(x / 255 for x in c) for c in overlays.OBJECT_COLORS]   # by obj_id, same as the camera overlays
+OBJECT_COLORS = [tuple(x / 255 for x in c) for c in overlays.OBJECT_COLORS]
+# predicted keypoints (kinematics.hand_points order): thumb, index, middle, ring, pinky tips, wrist, index/pinky knuckle
+KEYPOINT_COLORS = np.array([(0.92, 0.33, 0.33, 1), (0.95, 0.75, 0.10, 1), (0.25, 0.75, 0.35, 1), (0.20, 0.65, 0.95, 1),
+                            (0.70, 0.40, 0.95, 1), (0.15, 0.15, 0.15, 1), (0.55, 0.55, 0.55, 1), (0.55, 0.55, 0.55, 1)])   # by obj_id, same as the camera overlays
 
 # two-sided Lambert with per-vertex colours, light from the viewer (a little above and right); decimated meshes
 # may have flipped faces, hence abs() (as in web/mesh3d.js)
@@ -306,6 +309,14 @@ class Robot3DDock(StationCard):
         for it in (self.trail_meas, self.trail_cmd, self.err_line, self.markers):
             v.addItem(it)
 
+        # the policy's prediction (/policy/debug): each keypoint's path over the chunk's horizon + where they are now
+        self.pred_lines = line(True, width=2, mode="lines")
+        self.pred_dots = dots(True, size=5)
+        self.pred_now = dots(True, size=9)
+        for it in (self.pred_lines, self.pred_dots, self.pred_now):
+            it.setVisible(False)
+            v.addItem(it)
+
         self.obj_points = dots(size=4)
         self.obj_centroids = dots(True, size=14)
         v.addItem(self.obj_points)
@@ -322,7 +333,7 @@ class Robot3DDock(StationCard):
         self.r_err, self.r_lag, self.r_age = (theme.readout(t) for t in ("Cmd − measured", "Lag", "Last command"))
         self.chart = error_chart("Cmd − measured")
         self.hint = theme.hint("Drag to rotate, double-click to reset.")
-        self.setWidget(card_body(framed(v, 298), (self.r_err, self.r_lag, self.r_age), self.chart, self.hint))
+        self.setWidget(card_body(framed(v, 400), (self.r_err, self.r_lag, self.r_age), self.chart, self.hint))
         self._key = None
         self._chart_t = -math.inf
 
@@ -339,7 +350,8 @@ class Robot3DDock(StationCard):
         h_t, h = store.last("hand.q")
         pol = fresh_policy(ctx, "policy.arm", now)
         objs = ctx.bridge.latest_objects()
-        key = (q_t, m_t, c_t, h_t, pol and pol[0], objs and objs[0], math.floor(now * 4))
+        dbg = ctx.bridge.latest_policy_debug()
+        key = (q_t, m_t, c_t, h_t, pol and pol[0], objs and objs[0], dbg and dbg[0], math.floor(now * 4))
         if key == self._key:
             return
         self._key = key
@@ -398,6 +410,8 @@ class Robot3DDock(StationCard):
 
         self._draw_objects(objs, now)
 
+        self._draw_prediction(dbg, now)
+
         # readouts
         measured = m if finite(m) else ee
         self.r_err.set(f"{np.linalg.norm(c - measured) * 1000:.1f} mm" if has_cmd and measured is not None else "–")
@@ -422,6 +436,34 @@ class Robot3DDock(StationCard):
         item.setVisible(ok)
         if ok:
             item.setData(pos=pts)
+
+    def _draw_prediction(self, dbg, now):
+        """The predicted chunk: per keypoint a line through its T future positions (fading towards the end of the
+        horizon) and the current keypoints, while the policy previews or runs."""
+        ok = (dbg is not None and now - dbg[0] < PREVIEW_MAX_AGE_S and self.ctx.policy_status() in ("preview", "running")
+              and "chunk" in dbg[1] and np.ndim(dbg[1]["chunk"]) == 3)
+        for it in (self.pred_lines, self.pred_dots, self.pred_now):
+            it.setVisible(bool(ok))
+        if not ok:
+            return
+        chunk = dbg[1]["chunk"]                                   # (T, K, 3)
+        T, K = chunk.shape[:2]
+        cols = np.array([KEYPOINT_COLORS[k % len(KEYPOINT_COLORS)] for k in range(K)])
+        fade = np.linspace(1.0, 0.25, T)                          # alpha along the horizon
+        seg_pos, seg_col = [], []
+        for k in range(K):
+            p = chunk[:, k]
+            seg_pos.append(np.repeat(p, 2, axis=0)[1:-1])         # (2(T-1), 3): consecutive pairs for mode="lines"
+            a = np.repeat(fade, 2)[1:-1]
+            seg_col.append(np.c_[np.tile(cols[k, :3], (len(a), 1)), a])
+        self.pred_lines.setData(pos=np.vstack(seg_pos), color=np.vstack(seg_col), width=2, mode="lines")
+        dot_col = np.concatenate([np.c_[np.tile(cols[k, :3], (T, 1)), fade] for k in range(K)])
+        self.pred_dots.setData(pos=chunk.transpose(1, 0, 2).reshape(-1, 3), color=dot_col, size=5)
+        cur = dbg[1].get("now")
+        if cur is not None and np.ndim(cur) == 2:
+            self.pred_now.setData(pos=cur, color=np.c_[cols[:len(cur), :3], np.ones(len(cur))], size=9)
+        else:
+            self.pred_now.setVisible(False)
 
     def _draw_objects(self, objs, now):
         if objs is None:
