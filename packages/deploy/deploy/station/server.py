@@ -4,18 +4,14 @@
 
 API
   GET  /api/config     joint names, series list, expected rates
-  POST /api/command    {"target": "policy", "cmd": start|stop|reset|home|live|preview}
+  POST /api/command    {"target": "policy", "cmd": start|preview|stop|reset|home}
                        {"target": "hand", "cmd": estop|torque_on|torque_off}
                        {"target": "all", "cmd": "estop"}   policy stop + hand e-stop
                        {"target": "tracker", "cmd": init|stop}   object tracker (segment + track / stop)
-  POST /api/process    {"name": hand|cameras|policy|all, "action": start|stop|restart}
-  GET  /api/processes  state of the processes the dashboard can start (deploy/station/supervisor.py)
   WS   /ws             text JSON: {"type": "snapshot"|"tick", ...}; binary: 1 byte channel (CHANNELS:
-                       oak colour, oak depth, oak_1 colour, ...) + JPEG
+                       <cam> colour, <cam> depth for each camera in cameras.use) + JPEG
 
-Processes: the dashboard lists the station's nodes (deploy.components) and shows the ones already running
-(started by `pixi run -e hw real`) as "external". Starting them from here is disabled (START_REFUSAL)
-until it is made safe for the real robot; the supervisor stops whatever it started when the station stops.
+The nodes are started by the launch file (`pixi run --as-is -e station real-vision`), not from here.
 """
 import asyncio
 import contextlib
@@ -33,30 +29,28 @@ from pydantic import BaseModel
 from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor
 
 from deploy import config as cfg
-from deploy.components import LIVE_AGE_S, components, is_live
+from deploy.components import camera_names
 from deploy.station.bridge import EventLog, StationBridge
 from deploy.station.buffers import SeriesStore
 from deploy.station.camera import DEPTH_RANGE_MM, CameraEncoder
 from deploy.station.monitor import HealthBoard
-from deploy.station.supervisor import Spec, Supervisor
-from imitate_common import contract, hand
-from imitate_common.arm_kinematics import Panda
-from imitate_common.orca_kinematics import FINGERS, OrcaHand
-from imitate_common.urdf import chain_json
+from kinematics import contract, hand
+from kinematics.arm_kinematics import Panda
+from kinematics.orca_kinematics import FINGERS, OrcaHand
+from kinematics.urdf import chain_json
 
 CONF = cfg.load()
 SC = CONF["station"]
 WEB_DIR = cfg.DEPLOY_ROOT.parent / "dashboard" / "web"   # static page, no build step
-ROBOT_ASSETS = cfg.DEPLOY_ROOT / "assets" / "robot"
-# binary WS channel byte: <cam>.color / <cam>.depth for each camera, in contract.CAMERAS order (0, 1, 2, ...)
+CAMS = camera_names(CONF)   # cameras.use (the cameras oak_node opens), else all of contract.CAMERAS
+# binary WS channel byte: <cam>.color / <cam>.depth for each camera in CAMS, in order (0, 1, 2, ...)
 CHANNELS = {f"{cam}.{kind}": i for i, (cam, kind) in
-            enumerate((cam, kind) for cam in contract.CAMERAS for kind in ("color", "depth"))}
+            enumerate((cam, kind) for cam in CAMS for kind in ("color", "depth"))}
+# health lights: station.expected_hz without the topics of cameras that are not in use
+UNUSED_CAMS = [c for c in contract.CAMERAS if c not in CAMS]
+EXPECTED_HZ = {t: hz for t, hz in SC["expected_hz"].items() if not any(t.startswith(f"/{c}/") for c in UNUSED_CAMS)}
 SNAPSHOT_POINTS, TICK_POINTS = 1500, 60
 DOMAIN = os.environ.get("ROS_DOMAIN_ID", "0")
-COMPONENTS = {c.name: c for c in components()}
-START_REFUSAL = ("starting nodes from the dashboard is disabled for the real robot (not made safe yet): "
-                 "start the station with `pixi run -e hw real`")
-LOG_SNAPSHOT_LINES, LOG_TICK_LINES = 300, 200
 
 
 def kinematics():
@@ -83,55 +77,19 @@ KINEMATICS = kinematics()
 
 class State:
     store = SeriesStore(SC["history_s"])
-    health = HealthBoard(SC["expected_hz"])
+    health = HealthBoard(EXPECTED_HZ)
     events = EventLog()
     bridge = None
     camera = None
     executor = None
-    supervisor = None
 
 
 S = State()
 
 
-def process_guard(name):
-    """Why the dashboard must not start this process now, or None."""
-    if START_REFUSAL:
-        return START_REFUSAL
-    c = COMPONENTS[name]
-    if is_live(S.health.snapshot().get(c.topic)) and not recently_ours(name):
-        return f"{c.topic} is already published: {c.label} runs outside the dashboard (stop it there first)"
-    return None
-
-
-def recently_ours(name):
-    """Our own process ended so recently that its last messages still make its topic look live."""
-    ended = S.supervisor.procs[name].ended_at
-    return ended is not None and time.time() - ended < LIVE_AGE_S + 0.5
-
-
-def process_status():
-    health = S.health.snapshot()
-    out = S.supervisor.status()
-    for p in out:
-        c = COMPONENTS[p["name"]]
-        ours = p["state"] in ("running", "stopping") or recently_ours(p["name"])
-        p["external"] = not ours and is_live(health.get(c.topic))
-        p["topic"] = c.topic
-    return out
-
-
-def start_supervisor():
-    for c in COMPONENTS.values():
-        S.health.watch(c.topic)   # the guard needs them even if station.yaml doesn't list them
-    specs = {c.name: Spec(c.argv(), title=c.title, cwd=str(cfg.DEPLOY_ROOT)) for c in COMPONENTS.values()}
-    S.supervisor = Supervisor(specs, guard=process_guard,
-                              on_event=lambda level, text: S.events.add(level, "processes", text))
-
-
 def start_ros():
     rclpy.init()
-    S.bridge = StationBridge(S.store, S.health, S.events)
+    S.bridge = StationBridge(S.store, S.health, S.events, CAMS)
     S.camera = CameraEncoder(S.bridge, quality=SC["jpeg_quality"])
     # single-threaded on purpose: rclpy's MultiThreadedExecutor drops best-effort camera frames
     # (measured 1-8 Hz vs 30 Hz). Service calls block in worker threads, not in this executor.
@@ -159,10 +117,7 @@ def stop_ros():
 @contextlib.asynccontextmanager
 async def lifespan(app):
     start_ros()
-    start_supervisor()
     yield
-    ok, msg = await asyncio.get_running_loop().run_in_executor(None, S.supervisor.shutdown)
-    print(f"station: {msg}", flush=True)
     stop_ros()
 
 
@@ -176,21 +131,18 @@ def get_config():
         "joint_lower": hand.LOWER_RAD.tolist(),
         "joint_upper": hand.UPPER_RAD.tolist(),
         "series": S.store.describe(),
-        "expected_hz": SC["expected_hz"],
+        "expected_hz": EXPECTED_HZ,
         "history_s": SC["history_s"],
         "stream_hz": SC["stream_hz"],
         "policy": {"plugin": CONF["policy"]["plugin"], "hz": CONF["policy"]["hz"], "checkpoint": CONF["policy"].get("checkpoint"),
                    "uses_arm": CONF["policy"].get("uses_arm", True)},
         "arm": {"workspace": CONF["arm"]["workspace"], "home": CONF["arm"].get("home")},
-        "camera": {"names": list(contract.CAMERAS), "channels": list(CHANNELS),
-                   "labels": {cam: (CONF["cameras"].get("label") or {}).get(cam) or cam for cam in contract.CAMERAS},
+        "camera": {"names": list(CAMS), "channels": list(CHANNELS),
+                   "labels": {cam: (CONF["cameras"].get("label") or {}).get(cam) or cam for cam in CAMS},
                    "width": CONF["cameras"]["width"], "height": CONF["cameras"]["height"], "fps": CONF["cameras"]["fps"],
                    "stream_hz": SC["camera_hz"], "depth_range_mm": list(DEPTH_RANGE_MM)},
         "kinematics": KINEMATICS,
-        "robot_assets": ROBOT_ASSETS.exists(),
-        "processes": {"profile": "real", "domain": DOMAIN, "refusal": START_REFUSAL,
-                      "components": [{"name": c.name, "title": c.title, "label": c.label, "topic": c.topic}
-                                     for c in COMPONENTS.values()]},
+        "domain": DOMAIN,
     }
 
 
@@ -224,47 +176,16 @@ async def command(c: Command):
     return {"ok": ok, "message": msg}
 
 
-class ProcessCommand(BaseModel):
-    name: str
-    action: str
-
-
-@app.get("/api/processes")
-def get_processes():
-    return process_status()
-
-
-@app.post("/api/process")
-async def process_command(c: ProcessCommand):
-    sv = S.supervisor
-    if c.name == "all":
-        fn = {"start": sv.start_all, "stop": sv.stop_all}.get(c.action)
-    else:
-        fn = {"start": sv.start, "stop": sv.stop, "restart": sv.restart}.get(c.action)
-        fn = fn and (lambda f=fn: f(c.name))
-    if fn is None:
-        return JSONResponse({"ok": False, "message": f"unknown action {c.name}/{c.action}"}, status_code=400)
-    try:
-        ok, msg = await asyncio.get_running_loop().run_in_executor(None, fn)   # stop can take up to 10 s
-    except ValueError as e:
-        return JSONResponse({"ok": False, "message": str(e)}, status_code=400)
-    if not ok:
-        S.events.add("warn", "dashboard", f"{c.action} {c.name}: {msg}")
-    return {"ok": ok, "message": msg}
-
-
 @app.websocket("/ws")
 async def ws(socket: WebSocket):
     await socket.accept()
     loop = asyncio.get_running_loop()
-    cursors, log_cursors, last_event = {}, {}, -1
+    cursors, last_event = {}, -1
     sent_seq = {ch: None for ch in CHANNELS}
     period, cam_period = 1.0 / SC["stream_hz"], 1.0 / SC["camera_hz"]
     try:
         await socket.send_json({"type": "snapshot", "series_meta": S.store.describe(),
-                                "series": S.store.since(cursors, SNAPSHOT_POINTS),
-                                "processes": process_status(),
-                                "logs": S.supervisor.logs_since(log_cursors, LOG_SNAPSHOT_LINES)})
+                                "series": S.store.since(cursors, SNAPSHOT_POINTS)})
         next_cam = 0.0
         while True:
             t0 = time.monotonic()
@@ -279,8 +200,6 @@ async def ws(socket: WebSocket):
                 "policy": S.bridge.policy_state,
                 "tracker": S.bridge.tracker_state,
                 "events": events,
-                "processes": process_status(),
-                "logs": S.supervisor.logs_since(log_cursors, LOG_TICK_LINES),
             })
             if t0 >= next_cam:
                 next_cam = t0 + cam_period
@@ -303,8 +222,6 @@ async def no_cache(request, call_next):
     return response
 
 
-if ROBOT_ASSETS.exists():
-    app.mount("/robot", StaticFiles(directory=ROBOT_ASSETS), name="robot")
 if (WEB_DIR / "index.html").exists():
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
 else:

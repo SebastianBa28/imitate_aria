@@ -1,9 +1,12 @@
 """A calibrated station camera: intrinsics + distortion at the published size, depth correction, pose in the
 robot base frame. Ported from aina's SceneCamera (packages/data/aina/scene_io.py). No ROS, no torch.
 
-calib.json (scene_calib.py + scene_handeye.py on the aina branch) holds, per camera, T_world_cam (world = the
-ChArUco table frame), K + 14 OpenCV rational coefficients at the calibrated size (1920x1080) and the depth
-correction 1/z_true = a/z_sensor + b; T_base_world maps the table into the robot base frame (contract.ARM_FRAME).
+Two files (aina branch scripts):
+- cam_world_calib.json (scene_calib.py, ChArUco board on the table): per camera T_world_cam (world = the table
+  frame), K + 14 OpenCV rational coefficients at the calibrated size (calibrate.live.SIZE) and the depth correction
+  1/z_true = a/z_sensor + b.
+- world_base_calib.json (scene_handeye.py, AprilTag on the flange): T_base_world, which maps the table frame into
+  the robot base frame (contract.ARM_FRAME).
 """
 import json
 from pathlib import Path
@@ -42,13 +45,17 @@ class CameraModel:
         self._rays = None
 
     @classmethod
-    def from_calib(cls, name, calib, size=None, depth_correction=True, z_range=(0.15, 3.0)):
-        """calib: the parsed calib.json. size: (W, H) of the frames we get (oak_node's cameras.width/height)."""
-        c = calib["cameras"][name]
+    def from_calib(cls, name, cam_world, T_base_world, size=None, depth_correction=True, z_range=(0.15, 3.0)):
+        """cam_world: the parsed cam_world_calib.json. T_base_world: 4x4 from world_base_calib.json.
+        size: (W, H) of the frames we get (oak_node's cameras.width/height)."""
+        c = cam_world["cameras"][name]
         src = tuple(c["size"])
         size = tuple(size or src)
+        if abs(src[0] * size[1] - src[1] * size[0]) > max(src):     # scaling K only works within one aspect ratio
+            raise ValueError(f"{name}: calibrated at {src[0]}x{src[1]} but the frames are {size[0]}x{size[1]} (another "
+                             "aspect ratio / sensor mode): recalibrate the cameras (pixi run -e hw calib-cams)")
         K = scale_intrinsics(c["K"], src, size)
-        T_base_cam = np.asarray(calib["T_base_world"], dtype=np.float64) @ np.asarray(c["T_world_cam"], dtype=np.float64)
+        T_base_cam = np.asarray(T_base_world, dtype=np.float64) @ np.asarray(c["T_world_cam"], dtype=np.float64)
         corr = c.get("depth_correction") if depth_correction else None
         return cls(name, K, c["dist"], size, T_base_cam, corr, z_range)
 
@@ -105,12 +112,14 @@ class CameraModel:
             (uv[..., 0] <= W - 1 - margin) & (uv[..., 1] <= H - 1 - margin)
 
 
-def load_cameras(calib_path, names, size, depth_correction=True, z_range=(0.15, 3.0)):
-    """{name: CameraModel} for the station's cameras from calib.json, at frame size (W, H)."""
-    calib = json.loads(Path(calib_path).read_text())
-    missing = [n for n in names if n not in calib.get("cameras", {})]
+def load_cameras(cam_world_path, world_base_path, names, size, depth_correction=True, z_range=(0.15, 3.0)):
+    """{name: CameraModel} for the station's cameras, at frame size (W, H)."""
+    cam_world = json.loads(Path(cam_world_path).read_text())
+    missing = [n for n in names if n not in cam_world.get("cameras", {})]
     if missing:
-        raise ValueError(f"{calib_path} has no calibration for camera(s) {missing}")
-    if "T_base_world" not in calib:
-        raise ValueError(f"{calib_path} has no T_base_world (run scene_handeye.py): object points need the robot frame")
-    return {n: CameraModel.from_calib(n, calib, size, depth_correction, z_range) for n in names}
+        raise ValueError(f"{cam_world_path} has no calibration for camera(s) {missing}")
+    world_base = json.loads(Path(world_base_path).read_text())
+    if "T_base_world" not in world_base:
+        raise ValueError(f"{world_base_path} has no T_base_world (run scene_handeye.py): object points need the robot frame")
+    return {n: CameraModel.from_calib(n, cam_world, world_base["T_base_world"], size, depth_correction, z_range)
+            for n in names}

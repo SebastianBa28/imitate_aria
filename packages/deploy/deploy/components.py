@@ -1,20 +1,17 @@
-"""The station's processes and how to start them, shared by launch/robot.launch.py and the dashboard's
-process supervisor (deploy/station/supervisor.py) so the two can't drift apart. No ROS imports.
+"""The station's processes and how to start them (used by launch/robot.launch.py), and the cameras in use (also
+used by the dashboard server). No ROS imports.
 """
 import sys
 from dataclasses import dataclass
 
-from imitate_common import contract
-
-LIVE_AGE_S = 2.5        # a component's topic newer than this means it runs (policy state comes at 1 Hz)
+from kinematics import contract
 
 
 @dataclass(frozen=True)
 class Component:
-    name: str               # short key used by the dashboard: hand, cameras, tracker, policy
+    name: str               # short key: hand, cameras, tracker, policy
     module: str             # python -m <module>
     title: str
-    topic: str              # a topic it publishes: live means it is running, wherever it was started
     params: tuple = ()      # ROS parameters, "name:=value"
 
     @property
@@ -29,22 +26,26 @@ class Component:
         return cmd
 
 
-def components(calibrate=False, policy=True, tracker=False):
+def camera_names(conf):
+    """The cameras oak_node opens and the dashboard shows: station.yaml cameras.use, else all of contract.CAMERAS."""
+    names = list((conf.get("cameras") or {}).get("use") or contract.CAMERAS)
+    bad = [n for n in names if n not in contract.CAMERAS]
+    if bad or not names:
+        raise ValueError(f"station.yaml cameras.use {names}: must be a non-empty subset of {list(contract.CAMERAS)}")
+    return names
+
+
+def components(conf, calibrate=False, policy=True, tracker=False):
     """The station's processes, in start order. The arm is not one of them: its controller runs on the NUC.
-    tracker: the object tracker (needs the pixi `vision` env and a GPU)."""
+    tracker: the object tracker (needs the pixi `station` env and a GPU)."""
+    cams = camera_names(conf)
     out = [
-        Component("hand", "deploy.nodes.hand_node", "Hand (ORCA)", contract.HAND_STATE,
-                  (f"calibrate:={str(calibrate).lower()}",)),
-        Component("cameras", "deploy.nodes.oak_node", "Cameras (OAK-D Pro x2)", contract.camera_color(contract.CAMERAS[0])),
+        Component("hand", "deploy.nodes.hand_node", "Hand (ORCA)", (f"calibrate:={str(calibrate).lower()}",)),
+        Component("cameras", "deploy.nodes.oak_node", f"Cameras ({', '.join(cams)})",
+                  (f"cameras:=[{','.join(cams)}]",)),
     ]
     if tracker:
-        out.append(Component("tracker", "deploy.nodes.tracker_node", "Object tracker", contract.TRACKER_STATE))
+        out.append(Component("tracker", "deploy.nodes.tracker_node", "Object tracker"))
     if policy:
-        out.append(Component("policy", "deploy.nodes.policy_node", "Policy node", contract.POLICY_STATE))
+        out.append(Component("policy", "deploy.nodes.policy_node", "Policy node"))
     return out
-
-
-def is_live(health_entry):
-    """True if a topic health entry (deploy.station.monitor) shows recent messages."""
-    age = (health_entry or {}).get("age_s")
-    return age is not None and age < LIVE_AGE_S

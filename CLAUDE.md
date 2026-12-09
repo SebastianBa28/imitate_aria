@@ -4,124 +4,197 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## What this is
 
-Imitation learning from human demos recorded with Meta Project Aria Gen2 glasses, deployed on an ORCA v2 right hand + Franka Panda arm + two Luxonis OAK-D Pro AF cameras (the RealSense D435 was replaced on 2026-11-29). Three stages, each in `packages/`:
+The robot station for an imitation-learning policy trained on human demos recorded with Meta Project Aria Gen2
+glasses: ORCA v2 right hand + Franka Panda arm + Luxonis OAK-D Pro camera(s), a live object tracker, the policy
+runner and a dashboard. Since 2026-12-09 this branch (`control`) holds only what nominal operation needs:
 
-1. **data** (`packages/data/`): record `.vrs` → post-process into 3D object point tracks + hand landmarks → build a LeRobot dataset.
-2. **policy** (`packages/policy/`): training; `il.py` is an empty placeholder on this branch. Training lives on `origin/imitation_learning_force` (`packages/policy/{model,train,dataset}.py` = our VN-transformer, `aina_model.py` + `aina_fit.py` = AINA's network; dataset revision `292209e130` = the robot-frame 54-episode push, `ALIGN = False`, episodes 0-1 excluded, 18/19/40/45/52 held out). Checkpoints go in `packages/deploy/checkpoints/` (gitignored): `policy_best.pt`/`polic_last.pt` (VN-transformer, 8 keypoints, not normalised) and `aina_best.pt`/`aina_last.pt` (AINA, mean/std inside). The deploy side runs both (see "Trained policy").
-3. **deploy** (`packages/deploy/`): ROS 2 nodes, policy runner and the dashboard server for the robot station; the dashboard page is in `packages/dashboard/web/`.
+- `packages/deploy/`: ROS 2 nodes, policy runner and the dashboard server (pixi env).
+- `packages/dashboard/web/`: the dashboard page (static, served by the station).
+- `packages/kinematics/` (package `kinematics`, flat layout, numpy only, no ROS or torch): hand joint order/limits
+  (`hand.py`), ROS topic/service names (`contract.py`), pose helpers (`transforms.py`, quaternions `(x, y, z, w)`,
+  `T_a_b` maps b-frame points into frame a), the URDF parser (`urdf.py`, incl. `chain`/`chain_json` for the
+  dashboard), ORCA FK (`orca_kinematics.py`, `orcahand_v2_right.urdf`), per-finger LM IK from 5 fingertip targets
+  in the palm frame (`hand_ik.py`; palm frame: +z along fingers, +x index→pinky, +y out of the palm), the training
+  data's 8 hand keypoints on the ORCA + hand mount + `RobotHand` (`hand_points.py`), and Panda FK
+  (`arm_kinematics.py`, `panda_right.urdf` = a kinematics-only copy of the controller's `/paco/robot_description`;
+  flange `right_link8` *is* `/right/arm/end_effector_pose`; only the dashboard's skeleton uses it).
 
-`packages/common/imitate_common/` (numpy only, no ROS or torch) is shared by both sides: hand joint order/limits (`hand.py`), ROS topic/service names (`contract.py`), pose helpers (`transforms.py`, quaternions `(x, y, z, w)`, `T_a_b` maps b-frame points into frame a).
-- **Hand IK** (`orca_kinematics.py`, `hand_ik.py`): ORCA v2 right-hand FK from `imitate_common/assets/orcahand_v2_right.urdf` (kinematics-only copy of rwr_system's `src/viz/models/orcahand_v2/orcahand_v2.urdf.xacro`), and per-finger Levenberg-Marquardt IK from 5 fingertip targets in the palm frame (+z along fingers, +x index→pinky, +y out of the palm) to the 17 joints. `transforms.wrist_frame` builds the same axes from Aria landmarks 5/8/17. The ORCA `wrist` joint is held at 0 (the arm takes the wrist pose). `finger_points`/`joint_axis` and `HandIK(posture_weight)`/`solve(lock=, wrist_q=)` were ported from `tele-op`. Tests: `test_hand_ik.py`. That the URDF's joint signs/zeros match orca_core's is unverified (only the wrist zero was checked).
-- **Arm kinematics** (`arm_kinematics.py`, `urdf.py` = the shared URDF parser): Panda FK/Jacobian from `assets/panda_right.urdf`, a kinematics-only copy of the controller's `/paco/robot_description` (read 2026-11-28). Its flange `right_link8` *is* the controller's `/right/arm/end_effector_pose` (world offset 0; FK matched the live pose to 0.004 mm, fixed in `tests/test_arm_kinematics.py`). The arm's joint angles come from `contract.ARM_JOINT_STATE` (`/paco/joint_states`, `right_joint1..7`, 30 Hz; match by name, `/paco/franka/joint_states` has another order). The damped-least-squares `Panda.ik` was only used by the (deleted) `mock_arm`; it is not for control (fine for offline reachability checks).
-- **Hand keypoints** (`hand_points.py`, `tests/test_hand_points.py`): the training data's 8 hand keypoints (5 tips, wrist, index/pinky knuckle = Aria landmarks 0-4, 5, 8, 17) on the ORCA (`orca_keypoints`: tip links, palm origin, MCP joints), the hand mount (`flange_to_palm`, `arm.T_flange_mount`, ported from tele-op's `arm_retarget.py`), `palm_from_keypoints` (wrist_frame + `palm_alignment` = tele-op's `R_palm_wf`), `HandScaler` (human <-> ORCA size, linear, invertible) and `RobotHand` (`keypoints(flange pose, q)` in the robot frame; `solve(targets, q_prev)` -> flange pose + 17 joints via HandIK). Invariant tested: feeding the robot's own keypoints back holds the flange and fingertips still. `transforms.matrix_to_quat` was added.
+Elsewhere (do not bring back here unless asked): the data pipeline (Aria recording, `post_process.py`, `log.py`,
+the uv env) on `aina`/`in-scene`; training on `origin/imitation_learning_force` (dataset revision `292209e130`,
+robot frame); calibration (`packages/calibrate`: `calib-cams`, `calib-handeye`) and diagnostic tools
+(`tools/arm_response.py`, `bench_tracker.py`, `check_frames.py`, `focus_probe.py`) on `debug`, where components are
+reworked one at a time before being ported here; FoundationPose experiments on `foundationpose`. Unit tests were
+removed from this branch on 2026-12-09 (the user's choice).
 
-The system was ported from rwr_system (ETH RWR course code), checked out at `~/rwr_system` (on this account). Look there for how the hand and arm were driven before (e.g. `src/hand_control/hand_control_node.py`, `experiments/run_keyboard_teleop_franka.py`, `experiments/model_inference_node.py`).
+The system was ported from rwr_system (ETH RWR course code), checked out at `~/rwr_system`. Look there for how
+the hand and arm were driven before (`src/hand_control/hand_control_node.py`,
+`experiments/run_keyboard_teleop_franka.py`).
 
-**Branches:** `control` is the base for the deployment station (do station work here). `aina` / `in-scene` hold the OAK recording (`record_cams.py`, `record_handeye.py`), calibration (`scene_calib.py`, `scene_handeye.py`) and scene processing; port pieces from them rather than switching. `tele-op` was only for IK/retargeting tests.
+## Environment: pixi (`packages/deploy/pixi.toml`)
 
-## Two separate environments
+ROS 2 Jazzy from RoboStack, `linux-64`. Installs `kinematics` (`imitate-kinematics`) and `deploy` as editable
+packages. Envs: `default`, `hw` (orca_core, depthai; same solve group as default, so `hw` pins constrain it:
+`uvicorn >=0.34.2,<0.35` because orca_core 0.5.2 requires it) and `station` (`hw` + `vision`: CUDA 12.8 torch from
+PyTorch's cu128 index, transformers, pillow; own solve group). The station laptop has an RTX 5060 (needs CUDA ≥ 12.8
+builds).
 
-- **Data/training: uv** (root `pyproject.toml`, `uv.lock`, Python 3.12, CUDA 12.8 torch). `[tool.uv] package = false`: the scripts are standalone, not an installed package. Setup: `bash scripts/setup.sh` (runs `uv sync`, clones FoundationStereo at a pinned commit into `third_party/`, patches its deprecated autocast calls, downloads checkpoints). Run scripts with `uv run python packages/data/<script>.py`.
-  - Never add `opencv-python-headless` (overridden out because it clashes with `opencv-python`), and never add `xformers`/`flash-attn` from FoundationStereo's environment.yml (they downgrade torch).
-- **Robot: pixi** (`packages/deploy/pixi.toml`, ROS 2 Jazzy from RoboStack, `linux-64`; `pixi.lock` is committed, but as of 2026-12-01 it is stale: it still has `osx-arm64` and pyrealsense2, so run `pixi lock` and commit it before relying on `pixi install`). Installs `imitate_common` and `deploy` as editable packages. Envs `default` and `hw` (orca_core, depthai) share a solve group, so `hw`-only pins constrain `default` too: `uvicorn` is pinned to `>=0.34.2,<0.35` because `orca_core==0.5.2` requires it (without the pin, even `pixi install` fails). The `station` env (`hw` + `vision` features, own solve group) adds CUDA 12.8 torch (PyTorch's cu128 index), transformers, pillow, av for the object tracker and the trained policy; `default`/`hw` stay torch-free. Not locked or installed yet (pixi was not on PATH when it was written).
-- The station runs on this Ubuntu laptop (RTX 5060, needs CUDA ≥ 12.8 builds), not a Mac as first planned: real-time vision needs an NVIDIA GPU.
+- **Use `pixi run --as-is -e <env> ...`**: pixi re-validates the editable packages on every run and can stall
+  (network). Run `pixi install -e <env>` only after changing `pixi.toml`, and commit `pixi.lock` with it.
+- `fastapi-core` (not `fastapi`, which adds the CLI and OpenTelemetry) is pinned `<0.165.1`: 0.165.2 imports
+  `opentelemetry.logs`, which is broken in conda-forge's opentelemetry-api 1.45.x (Dec 2026).
+- **`pixi install -e station` can fail building `imitate-deploy`** (`ModuleNotFoundError: filelock` / `httpcore2`
+  from `kernels/__init__.py`): the installed `kernels` package registers a setuptools `egg_info.writers` entry point
+  that imports huggingface_hub before pixi has installed its new dependencies. Fix: `uv pip uninstall --python
+  .pixi/envs/station/bin/python kernels`, then `pixi install -e station` again (it reinstalls kernels).
 
-## Commands
+## Commands (`cd packages/deploy`; tasks set `ROS_DOMAIN_ID` themselves)
 
-Data pipeline (repo root):
 ```bash
-uv run aria_doctor && uv run aria_gen2 auth pair                                    # once: pair the glasses (needs the Aria Companion App)
-uv run python packages/data/record_session.py --name demo23 --data-dir raw_data   # ENTER stops; saves raw_data/<name>_<mon><day>.vrs
-uv run python packages/data/post_process.py --vrs raw_data/demo23_nov24.vrs        # add --stop 60 for a quick test
-uv run python packages/data/log.py [--push] [--overwrite]                           # output/*/ -> datasets/imitate-aria (LeRobot); --push needs `uv run hf auth login` once
+pixi run --as-is -e station real-vision   # hand + camera(s) + tracker + policy node + dashboard (domain 7, real Franka)
+pixi run --as-is -e hw real               # the same without the tracker; the hand moves to neutral on startup
+pixi run --as-is -e hw real calibrate:=true   # recalibrate the hand (fingers sweep full range)
+ROS_DOMAIN_ID=7 pixi run --as-is -e hw ros2 topic echo --once /right/arm/end_effector_pose   # arm link check
 ```
 
-Robot side (`cd packages/deploy`; tasks set `ROS_DOMAIN_ID` themselves, see "ROS networking"):
-```bash
-pixi run test                        # pytest -q tests ../common/tests (no ROS or hardware needed)
-pixi run pytest -q tests/test_supervisor.py::test_components   # one test
-pixi run pytest -q ../common/tests/test_hand_ik.py                # common tests alone (imitate_common, numpy only)
-pixi run -e hw real                  # hand + both OAKs + policy node + dashboard (domain 7, talks to the real Franka); the hand moves to neutral on startup
-ROS_DOMAIN_ID=7 pixi run -e hw ros2 topic echo --once /right/arm/end_effector_pose   # arm link check (frame world + position), starts nothing
-pixi run -e hw real calibrate:=true  # recalibrate the hand (fingers sweep full range)
-pixi run -e station real-vision      # + tracker_node (object points for the trained policy; GPU)
-```
-
-Launch options (`launch/robot.launch.py`, run from `packages/deploy/`): `station:=false`, `policy:=false`, `calibrate:=true`, `tracker:=true|false` (default `auto` = `vision.enabled`). There is no simulated profile any more (mock nodes were deleted on 2026-12-01): everything runs against the real hardware.
-
-No linter or formatter is configured.
-
-## Data pipeline architecture (`post_process.py`)
-
-The AINA recipe (arXiv 2511.16661): Grounding DINO box → SAM 2 mask on the **first sampled frame only** → sample `N_POINTS` per object inside each mask → CoTracker3 tracks them through the whole clip (no re-detection) → FoundationStereo on the rectified front SLAM pair gives depth → points are lifted to 3D and put in the world frame with the VIO glasses pose.
-
-- Because detection runs on the first frame only, recordings must start with every object in view: look down at them from 40–60 cm and hold still ~2 s before acting (README "Record"). By default the script skips ahead to the first frame where exposure has settled and a pose exists; `--start N` overrides that.
-- Objects to track and point counts are `PROMPTS` / `N_POINTS` at the top of `post_process.py` (same order = `obj_id`). Other tuning constants are next to them.
-- Output goes to `output/<recording>/`: `<stem>_aina.npz` plus `_rgb.mp4`, `_overlay.mp4`, `_depth.mp4`, `_seg.jpg`. Video frame t matches row t of every per-frame npz array. The module docstring documents every npz field; keep it in sync when changing outputs.
-- Conventions: missing data is **NaN, never zero**. "world" is the on-device VIO frame (gravity-aligned, Z up), consistent only within one `session_idx`.
-- `log.py` turns each `output/<recording>/` into one LeRobot episode: `observation.state` = right-hand 5 fingertips, `action` = fingertips at the next frame, `observation.object_points`, `*_valid` flags (missing becomes 0 there, flagged invalid, never filled). All recordings must share stride/fps, `--video-width` and `PROMPTS`. Pushes to `SebastianBa28/imitate-aria` (private unless `--public`).
+Launch options (`launch/robot.launch.py`): `station:=false`, `policy:=false`, `calibrate:=true`,
+`tracker:=true|false` (default `auto` = `vision.enabled`). Everything runs against the real hardware (no mock
+nodes). No linter, formatter or tests are configured.
 
 ## Deploy architecture (`packages/deploy/`)
 
-- Each node is its own Python process (`python -m deploy.nodes.<x>`): `hand_node` (ORCA via `deploy/hw/orca.py`), `oak_node` (both cameras, via `deploy/hw/oak.py`), `policy_node`, and the station server (`deploy.station.server`). The arm controller runs on the NUC. Which nodes run, with which parameters, is defined once in `deploy/components.py` (ROS-free), used by both the launch file and the dashboard.
-- **Processes card (step 1 of "run everything from the dashboard")**: the station's `deploy/station/supervisor.py` (ROS-free, `tests/test_supervisor.py`) lists the station's nodes (`POST /api/process`, `{"name": hand|cameras|policy|all, "action": start|stop|restart}`; state + log lines in the WS ticks). Each child gets its own process group (stop = SIGINT → SIGTERM → SIGKILL, 5 s apart, like the launch file) and runs through `deploy/station/child.py`, which sets `PR_SET_PDEATHSIG` so nodes die even if the station is SIGKILLed; that is why all spawns go through one long-lived spawner thread (the kernel ties it to the spawning *thread*). Crashes are shown with exit code and never auto-restarted. **All starts are currently refused** (`START_REFUSAL` in `server.py`): it used to start only the mock nodes, and starting real nodes from the dashboard hasn't been made safe yet; nodes running elsewhere (`pixi run -e hw real`) show as "external". Whether to keep this card or delete it is undecided. Not done yet: starting real nodes safely, a heartbeat so policy_node stops when the dashboard is gone, the Franka controller over SSH.
-- All topic names come from `imitate_common.contract`; all rates, limits, workspace and paths from `config/station.yaml` (loaded by `deploy/config.py`; override the whole file with `IMITATE_DEPLOY_CONFIG=/path.yaml`). Don't hardcode either in nodes.
-- Topics carry radians; `hand.py` tables are degrees with `*_RAD` arrays derived from them. Joint order is `hand.JOINT_NAMES` (17 joints, same as orca_core's `joint_ids`).
-- **`policy_node` is the only node that commands the robot.** Statuses `idle | running | homing | fault`; commands on `/policy/command`: `start stop reset home live preview`.
-  - Starts in **preview**: actions go to `/policy/action_*` only. **live** also sends them to `/right/hand/command` and `/right/arm/end_effector_pose_cmd`. Mode changes only while idle.
-  - Every action is clamped to the hand ROMs and `arm.workspace`, and the arm is stepped by `arm.max_step_m`/`max_step_deg` per tick.
-  - Live only: an arm command is never more than `arm.max_lead_m` (2 cm) from the **measured** pose (no wind-up if the arm lags or is blocked, the rule rwr_system's arm init uses). Start/home refuse when no node other than the station subscribes to the arm command topic, or the arm pose's frame isn't `world`.
-  - Stale hand/arm observations (`*.stale_s`) or a policy exception → `fault`. Preserve all of these guarantees when editing.
-- **Hand speed is not limited** (user's explicit choice: "this hand is pretty responsive and robust"): `hand.max_step_deg` is `null` (= no limit, as in rwr_system; the motors run `current_based_position`, which limits force). Only the ROMs are enforced. Setting a number brings a per-command cap back.
-- Manual control (dashboard sliders/arm jog, `deploy/manual.py`) was deleted on 2026-12-01 at the user's request; the robot only moves through a policy.
-- **Policies**: subclass `deploy.policies.base.Policy` (`reset(obs)`, `act(obs) -> Action`; `needs_images = True` to get camera frames) and set `policy.plugin: module:Class` + `policy.checkpoint` in `station.yaml`. `DemoPolicy` is the default. A trained policy should run at the rate its data was recorded at (`policy.hz`, 10).
-- **Trained policy** (`deploy/policies/point_track.py:PointTrackPolicy`, `needs_object_points`): each tick robot keypoints (`RobotHand.keypoints`, optionally human-sized via `policy.hand_scale`) + 500 object slots picked at Start (forward-filled when lost) -> last `t_in` ticks -> `PolicyCore.predict` (`deploy/policies/core.py`, torch; `policy.model.module` picks `models/vn_transformer.py:Policy` (the training `model.py`, constants as arguments) or `models/aina.py:AinaPolicy` (the branch's `aina_model.py`, CC-BY-NC; input = objects first, hand points last); checkpoints load strictly, each model's `check_state_dict` compares shapes with `policy.model`; normalisation from `policy.model.stats` or the checkpoint's own mean/std; both ports reproduce the branch's models to < 1 µm) -> `TemporalEnsembler` (`chunking.py`, blends chunks of the last `window_s` at `t + lookahead_s`) -> `RobotHand.solve` -> `Action(hand_q, flange pose)`; 5-keypoint models keep the palm (arm holds). Only `policy.model.frame: robot` (the Nov 30 models used an episode-8-aligned Aria frame: retrain on `log.py --robot-frame` data). Refuses to load without a checkpoint unless `allow_random_weights`. Start refuses without object points or with fewer than `policy.min_valid` per object. `policy_node` subscribes to `OBJECT_POINTS` only for such a policy and faults when they are older than `vision.stale_s` (2 s: commit-only tracking refreshes every ~0.8 s). Tests: `tests/test_point_track.py` (fake core; the core tests need torch).
-- **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`TRACKER_COMMAND`, dashboard "Track objects") Grounding DINO + SAM 2 (`segment.py`; `sam_backend` transformers, or ultralytics only in the uv env: it pulls pip opencv) on every camera's latest frame, then `queries.init_queries`: fixed slots per object (`vision.n_points`, the dataset layout), each camera samples its share inside its mask where depth is valid; with `cross_camera` each 3D point is also queried in the other camera when it lifts there to the same point (within 8 mm + 1 %: rejects occlusion and silhouette pixels). One `CoTrackerStream` per camera (`cotracker_stream.py`, CoTracker3 online from the local hub cache, bf16; commit-only = an estimate every 8 tracked frames; `speculative_every` adds in-between estimates by running the partial window and restoring the predictor state; history trimmed to 2 windows). Each estimate is lifted with that camera's depth (`camera_model.py`: calib.json K scaled to 960x540, 14 distortion coeffs, depth correction, `T_base_world @ T_world_cam`) and fused per slot (`fusion.py`: 1/z^2-weighted mean when within `gate_m`, else the sampling camera). Publishes `OBJECT_POINTS` (PointCloud2, robot base frame, NaN = not tracked now; `ros_util.points_msg`), `TRACKER_METRICS` (dashboard `tracker.*` charts), `TRACKER_STATE` (dashboard Objects row, events). Tests: `tests/test_vision.py` (both real calibrations looking at a ray-traced cube).
-- Station (`deploy/station/`): `server.py` is one process with a ROS bridge on a background thread (`bridge.py`) and a FastAPI app: `GET /api/config` (incl. `kinematics` for the skeleton views), `POST /api/command` (targets policy, hand, all, tracker), `POST /api/process`, `GET /api/processes`, WebSocket `/ws` (JSON snapshot/ticks + binary JPEG frames, first byte = index in `server.CHANNELS` = `<cam>.color`, `<cam>.depth` per camera, sent as `/api/config` `camera.channels`). `buffers.py` and `monitor.py` are ROS-free, which is why `tests/test_station_core.py` runs without ROS; keep logic testable that way. The bridge logs refused policy commands (`"<cmd>: <reason>"`) as warnings.
-- Dashboard (`packages/dashboard/web/`): static ES-module page served as-is by `server.py` (no build step, no external libraries, must work offline at the robot). `app.js` holds the series store, WebSocket client and panels (processes, policy, cameras (one colour/depth pair per camera, labels from `cameras.label`), topic health, policy metrics, events); `chart.js` is the canvas time-series chart; `skeleton.js` draws the Arm and Hand cards (orthographic 3D on a 2D canvas, drag to rotate): FK runs in the browser from the joint chains in `/api/config` `kinematics` (built by `server.kinematics()` from the URDFs), arm = `arm.q` skeleton + measured/commanded (`arm.cmd`) end effector with trails, hand = `hand.q` vs `hand.cmd`; `policy.*` actions show in green only in Preview. Tracking errors (`derived.arm_err`, `derived.hand_err`) and the arm lag estimate are computed in `app.js`, not on the server. Layout is CSS `grid-template-areas` (`style.css`). It reads everything from `/api/config` and the WS payloads, so new series or metrics appear without frontend changes (`METRIC_NAMES` gives nicer titles). Esc = E-stop (`all/estop`: stop policy + hand e-stop, which disconnects the hand until hand_node restarts). No login: keep `station.host: 127.0.0.1`.
+- Each node is its own process (`python -m deploy.nodes.<x>`): `hand_node` (ORCA via `deploy/hw/orca.py`,
+  orca_core config `hand.config` = `config/orca/config.yaml`; orca_core writes `calibration.yaml` next to it,
+  gitignored), `oak_node` (the cameras in `cameras.use`, via `deploy/hw/oak.py`), `tracker_node`, `policy_node`,
+  and the station server (`deploy.station.server`). The arm controller runs on the NUC. Which nodes run, with which
+  parameters, is defined once in `deploy/components.py` (ROS-free; `camera_names(conf)` = `cameras.use`, else all
+  of `contract.CAMERAS`), used by the launch file and the server.
+- All topic names come from `kinematics.contract`; all rates, limits, workspace, calibration files and paths from
+  `config/station.yaml` (`deploy/config.py`; override the whole file with `IMITATE_DEPLOY_CONFIG=/path.yaml`).
+  Don't hardcode either in nodes.
+- Topics carry radians; `hand.py` tables are degrees with `*_RAD` arrays derived from them. Joint order is
+  `hand.JOINT_NAMES` (17 joints, same as orca_core's `joint_ids`).
+- **`policy_node` is the only node that commands the robot.** Commands on `/policy/command`:
+  `start | preview | stop | reset | home`; statuses `idle | preview | running | homing | fault`.
+  - **preview**: the policy runs on the measured state; targets go to `/policy/action_hand|arm` and `/policy/debug`
+    only. No arm controller needed. **start** (from idle/fault only; stop a preview first): every action also goes
+    to `/right/hand/command` and `/right/arm/end_effector_pose_cmd`. **home**: hand to `hand.NEUTRAL`, arm to
+    `arm.home` (measured flange pose, 2026-12-07).
+  - Every action: hand clamped to the ROMs, arm target clipped to `arm.workspace`. **No step, speed or lead limit**
+    (user's explicit choice, 2026-12: the hand is responsive and current-limited; the arm controller (MPC on the
+    NUC) handles far targets). Don't add limits back without asking.
+  - Start/home refuse when no node other than the station (`"station"`, the dashboard bridge) subscribes to the
+    arm command topic, or the arm pose's frame isn't `world`. Stale hand/arm (`*.stale_s`) or object points
+    (`vision.stale_s`), or a policy exception → `fault`.
+  - For the dashboard: `/policy/state` (latched JSON at 1 Hz and on change: status, message
+    `"<cmd>: ok|<reason>"`, steps, plugin, uses_arm, home_configured), `/policy/action_*` every tick while
+    previewing/running/homing, `/policy/metrics` (latency_ms, loop_hz, obs_age_ms.*, hand_clip_deg, arm_clip_mm,
+    `policy.<Action.info>`). `/policy/debug` (JSON per tick: the policy's `debug` dict + the command after the clip).
+- **Policies**: subclass `deploy.policies.base.Policy` (`reset(obs)`, `act(obs) -> Action`, optional
+  `needs_object_points`, `debug` dict, `Action.info` numbers for the dashboard) and set `policy.plugin` +
+  `policy.checkpoint` in `station.yaml`. Rate `policy.hz` = 10 (the training data's rate).
+- **Trained policy** (`deploy/policies/point_track.py:PointTrackPolicy`): each tick robot keypoints
+  (`RobotHand.keypoints`, optionally human-sized via `policy.hand_scale`) + the object slots picked at Start
+  (forward-filled when lost) → last `t_in` ticks → `PolicyCore.predict` (`policies/core.py`, torch;
+  `policy.model.module` = `deploy.policies.vn_transformer:Policy` (train.py, `policy_*.pt`) or
+  `deploy.policies.models.aina:AinaPolicy` (AINA's network, CC-BY-NC, `aina_*.pt` with mean/std inside);
+  checkpoints load strictly) → `TemporalEnsembler` (`chunking.py`) → `RobotHand.solve`: the palm triangle (wrist +
+  knuckle centroid) gives the palm pose, its pitch goes to the ORCA wrist first (held at `retarget.wrist_deg` = −65
+  = palm level), the arm takes the rest; fingertips → HandIK. Only `policy.model.frame: robot`. Refuses to load
+  without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
+  per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
+- **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
+  dashboard "Track objects") Grounding DINO + SAM 2 (`segment.py`) on each tracked camera's latest frame, then
+  `queries.init_queries`: fixed slots per object (`vision.n_points` = [200 cube, 300 tray] = 500, the dataset
+  layout), sampled inside the masks where depth is valid (+ cross-camera queries with two cameras). One
+  `CoTrackerStream` per camera (CoTracker3 online, bf16, commit-only = an estimate every 8 frames). Frames are
+  tracked on common ticks at `vision.tracker.fps` (`schedule.TickScheduler`: missed frames worked through after a
+  window call, dropped beyond `max_lag_s`). Each estimate is lifted with depth (`camera_model.load_cameras`:
+  `cam_world_calib.json` = per camera T_world_cam, K, distortion, depth correction; `world_base_calib.json` =
+  T_base_world) and fused per slot (`fusion.py`). Publishes `/tracker/object_points` (PointCloud2, robot base
+  frame, NaN = not tracked now), `/tracker/metrics` (per tick; the bridge charts `compute.*`, `valid.*`, lag,
+  dropped, published, two_view, disagree) and `/tracker/state` (latched: status, message, cameras, prompts, report).
+  `vision.cameras: [oak_1]` = single view (closer to the egocentric training data).
+- **Station** (`deploy/station/`): `server.py` = one process with a ROS bridge thread (`bridge.py`, node name
+  `"station"`) and a FastAPI app: `GET /api/config` (incl. `kinematics` chains for the skeleton views, camera
+  names/labels/channels from `cameras.use`, `expected_hz` without the unused cameras' topics), `POST /api/command`
+  (targets policy, hand, all, tracker), WebSocket `/ws` (JSON snapshot/ticks + binary JPEG frames, first byte =
+  index in `server.CHANNELS` = `<cam>.color`, `<cam>.depth`). `buffers.py`, `monitor.py` are ROS-free. The bridge
+  logs refused policy commands as warnings.
+- **Dashboard** (`packages/dashboard/web/`): static ES modules, no build step, no external libraries (works
+  offline). `app.js` = series store, WS client, panels (policy: Preview / Start / Stop / Home / Reset, Start asks
+  for confirmation; tracker; hand; cameras; topic health; policy metrics; events); `chart.js` = canvas time series;
+  `skeleton.js` = Arm and Hand cards (FK in the browser from `/api/config` `kinematics`; green policy targets while
+  previewing or running). Layout via CSS `grid-template-areas` (`style.css`). New metrics appear without frontend
+  changes (`METRIC_NAMES` gives nicer titles). Esc = E-stop (`all/estop`: stop policy + hand e-stop, which
+  disconnects the hand until hand_node restarts). No login: keep `station.host: 127.0.0.1`.
 
 ## ROS networking (hard-won, keep)
 
-- **Franka controller**: multipanda_ros2 in Docker (`multipanda-container`) on the NUC `172.16.0.254`, ROS 2 **Humble**, **CycloneDDS**, **`ROS_DOMAIN_ID=7`** (hardcoded at the top of its `run` script), `--network host`. Topics `/right/arm/end_effector_pose` (~30 Hz) and `/right/arm/end_effector_pose_cmd`, PoseStamped in frame **`world`**; world→arm offset in `franka_bringup/config/hardware_layout.yaml` on the NUC (`[0,0,0]` single arm, `[0,-0.26,0]` bimanual; check it on first runs). Start: Franka Desk (Chrome, `172.16.0.4` or `.6`) unlock brakes + activate FCI; on the NUC `cd multipanda_ros2 && ./run`, `source install/setup.bash`, `ros2 launch franka_bringup multimode_franka.launch.py robot_ip_1:=172.16.0.<4|6>`. Lab notes: Notion page "NUC and Franka controller".
-- **Domains**: the `real` task sets 7. Never run anything on domain 7 without the user knowing the robot is live.
-- **Fast DDS profile** (`config/fastdds.xml`, loaded via `[activation.env]`): 16 MB shared-memory segment (default 512 KB is smaller than one camera frame; images dropped from 30 Hz to ~5 Hz) + UDP restricted to `${ROBOT_NET_IP}` and loopback. `config/station_env.sh` (pixi activation script) sets `ROBOT_NET_IP` to this machine's `172.16.0.x` address (DHCP, so detected each time; `ROBOT_NET_PREFIX` overrides the subnet; fallback 127.0.0.1). Without the restriction the laptop's Wi-Fi/docker interfaces were also advertised: topics were discovered but no pose data arrived. Fast DDS (here, Jazzy) ↔ CycloneDDS (NUC, Humble) works once that's set; the type hash shows `INVALID`, which is normal across distros. This Fast DDS version supports `${ENV}` in the XML but not interface names.
+- **Franka controller**: multipanda_ros2 in Docker (`multipanda-container`) on the NUC `172.16.0.254`, ROS 2
+  **Humble**, **CycloneDDS**, **`ROS_DOMAIN_ID=7`**, `--network host`. Topics `/right/arm/end_effector_pose` (~30 Hz)
+  and `/right/arm/end_effector_pose_cmd`, PoseStamped in frame **`world`**; arm joints on `/paco/joint_states`
+  (`right_joint1..7`, match by name). Start: Franka Desk (Chrome, `172.16.0.4` or `.6`) unlock brakes + activate
+  FCI; on the NUC `cd multipanda_ros2 && ./run`, `source install/setup.bash`, `ros2 launch franka_bringup
+  multimode_franka.launch.py robot_ip_1:=172.16.0.<4|6>`. Lab notes: Notion page "NUC and Franka controller".
+- **Domains**: the `real` tasks set 7. Never run anything on domain 7 without the user knowing the robot is live;
+  use another domain (e.g. 42) for tests.
+- **Fast DDS profile** (`config/fastdds.xml`, loaded via `[activation.env]`): 16 MB shared-memory segment (the
+  default 512 KB dropped camera frames to ~5 Hz) + UDP restricted to `${ROBOT_NET_IP}` and loopback.
+  `config/station_env.sh` sets `ROBOT_NET_IP` to this machine's `172.16.0.x` address (`ROBOT_NET_PREFIX` overrides
+  the subnet; fallback 127.0.0.1). Without the restriction the Wi-Fi/docker interfaces were advertised too and no
+  pose data arrived. Fast DDS (Jazzy) ↔ CycloneDDS (Humble) works once that's set; type hash `INVALID` is normal.
 
-## Hardware notes (as of 2026-12-01)
+## Hardware notes
 
-- **Cameras: two OAK-D Pro** (the RealSense D435 is no longer used). Names `oak`, `oak_1` (`contract.CAMERAS`) are the same as the in-scene recorder's and its calibration (`record_cams.py`, `scene_calib.py` on the `in-scene`/`aina` branches): the n-th name is the n-th connected OAK in MxId order, unless `cameras.mxid` in `station.yaml` pins a unit. `oak_node` opens both in one process because an opened OAK disappears from depthai's available-device list, so separate nodes would race over the naming. Same pipeline as the recorder (lens locked at the calibrated position, 400p stereo depth aligned on the camera, IR projector 800 mA) except colour is scaled on the camera to 960x540 (the recorder saves 1920x1080; two 1080p streams would be ~370 MB/s over DDS); intrinsics in CameraInfo are for the published size. Both need USB 3; only one process can open an OAK (the recorder or `oak_node`). Units: `1844301041F9AC0F00` = `oak`, label "Back"; `19443010914B9A2E00` = `oak_1`, label "Side" (pinned in `cameras.mxid`; same as the recorder's MxId order). An earlier per-camera `oak_node` (Muhan, 2026-11-29) measured 30 Hz on all four topics with both OAKs on USB SUPER. In depthai 2.32 `dai.Device` needs a `DeviceInfo` from a device search (`getAllAvailableDevices()`, matched by MxId), not one built from the id. Topics `contract.camera_color/depth/info(cam)`; the dashboard WS channel byte is the index in `server.CHANNELS` (`<cam>.color`, `<cam>.depth`, ...), sent in `/api/config` as `camera.channels`. Policies get `Observation.cameras[name]` (`CameraFrame`: color, depth, k, t). The single-process `oak_node` has not been run against the cameras yet. Camera calibration for the station: `packages/deploy/config/cameras/calib.json` (`cameras.calibration`), a copy of `raw_data/scene/calib_nov30_1/calib.json` from the `aina` branch (`scene_calib.py` + `scene_handeye.py`: `T_world_cam` per camera in the table frame, `T_base_world`, depth correction; K/dist there are for 1920x1080). Nothing on this branch reads it yet; recopy it after recalibrating.
-- **ORCA hand**: shows up as `/dev/ttyACM0` and `/dev/ttyACM1` (same serial, `port: auto` works). They are `root:dialout`: the account running the station (`imitate-x`) was added with `sudo usermod -aG dialout imitate-x` on 2026-11-28; a new group only applies after *all* of the account's sessions end (GNOME runs under `systemd --user`, so a plain logout wasn't enough; a reboot was), until then `sg dialout -c "<cmd>"`. `config/orca/right/calibration.yaml` (gitignored) was recalibrated on 2026-11-28 with `robot.launch.py profile:=real calibrate:=true station:=false policy:=false` (the 2026-11-24 copy from rwr_system was lost); backup in `~/orca_calibration_backups/`. hand_node refuses to start without it unless `calibrate:=true`. rwr_system (now `~/rwr_system`) has no standalone calibration script, only `src/hand_control/orca/tensioning_v2.py` (runs with the hw env's orca_core); it calibrates through its ROS controller with `calibrate:=true`, the same orca_core call as ours. Motor 12 intermittently misses sync reads at rest. In one `real` run every motor stopped answering after the hand moved to neutral and the ttyACM devices re-enumerated: suspected board brown-out (hand power supply/cable); unconfirmed, `sudo dmesg -w` during startup would show it. The hand's serial bus handles ~140–160 sync reads/s; hand_node reads at 100 Hz.
-- **Franka**: arm pose at ~30 Hz (`station.expected_hz` set to 30). Default/rwr start pose for the right arm `[0.45, 0.0, 0.2]`, gripper down (quat `[1, 0, 0, 0]`); `arm.home` is still `null` on purpose (Home moves at policy speed; a home pose should be confirmed at the robot). First live tests: shrink `arm.workspace` to ±5 cm around the pose the arm link check prints, Start `DemoPolicy` in Preview (arm must not move), then Live with a hand on the physical E-stop.
+- **Cameras: OAK-D Pro** (`contract.CAMERAS` = `oak`, `oak_1`; `cameras.use: [oak_1]` = only oak_1 runs, label
+  "Side"). Colour: the full sensor 2x2-binned (1352x1012, 4:3, ~63 x 50 deg) resized to 960x720 (width a multiple
+  of 16, or depth alignment kills the stream), fixed focus (`cameras.lens`: oak_1 at 116 with `focal_scale`
+  0.98502, 2026-12-08; refocusing needs `calib-cams` and `calib-handeye` from `debug`). Depth 640x400 stereo aligned
+  to colour on the camera, IR projector 800 mA. Units pinned in `cameras.mxid` (`oak` = `18443010011AAA0F00`,
+  `oak_1` = `19443010914B9A2E00`). Only one process can open an OAK; needs USB 3. In depthai 2.32 `dai.Device` needs
+  a `DeviceInfo` from `getAllAvailableDevices()`. Calibration: `config/cam_world_calib.json` and
+  `config/world_base_calib.json` (Dec 8, from `debug`; recopy after recalibrating).
+- **ORCA hand**: `/dev/ttyACM0`/`ACM1` (`port: auto`), `root:dialout` (the station account is in `dialout`; a new
+  group needs all sessions to end, or a reboot; meanwhile `sg dialout -c "<cmd>"`). `config/orca/calibration.yaml`
+  is gitignored; back it up outside git (`~/orca_calibration_backups/`). hand_node refuses to start without it unless
+  `calibrate:=true`. Wrist neutral −65 deg (= `policy.retarget.wrist_deg`). Motor 12 intermittently misses sync reads
+  at rest. Once every motor stopped answering after moving to neutral and the ttyACM devices re-enumerated
+  (suspected brown-out; `sudo dmesg -w` would show it). The serial bus handles ~140–160 sync reads/s; hand_node reads
+  at 100 Hz.
+- **Franka**: pose at ~30 Hz. `arm.home` = `[0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]` (flange
+  pose measured 2026-12-07 with the Desk end-effector transform cleared). `arm.workspace` x from 0.07 to include it.
+  The NUC runs the MPC controller; a Reflex (`power_limit_violation`) can stop the arm while the pose still streams:
+  check `robot_mode` first when the arm won't move.
 
 ## Testing without disturbing a running station
 
-- There are no mock nodes: anything beyond `pixi run test` touches real hardware. The user often runs a station on port 8000 themselves: to try the dashboard server alone, use `IMITATE_DEPLOY_CONFIG=<copy of station.yaml with station.port 8001>` and a `ROS_DOMAIN_ID` other than 7 (`python -m deploy.station.server` under `pixi shell`). Never kill processes you didn't start; check with `ps` afterwards that no `deploy.nodes` process you started is left.
-- `ros2` puts its env's `bin/` first on `sys.path`; an env with PySide6 has an unrelated `bin/deploy.py` that shadows our package (hence the `sys.path.insert` in `robot.launch.py`).
-- Start test stations in their own process group (`setsid bash -c 'echo $$ > pgid; exec <cmd>' &`; `$!` after `setsid <cmd> &` is not the PGID because setsid may fork) and stop them with `kill -INT -- -<pgid>`: signalling only `pixi` leaves the ros2 launch children running and holding port 8000.
-- `pkill -f`/`pgrep -f` patterns like `deploy.nodes.hand_node` also match your own shell's command line and kill it; anchor them to the interpreter path (`^/home/.../packages/deploy/.pixi/envs/<env>/bin/python`).
-- `ros2 topic pub/echo` under pixi take several seconds to start; wait ≥ 6 s before asserting on them. `ros2 topic echo` truncates strings unless `--full-length`.
-- Dashboard UI checks: headless Chrome via CDP (`google-chrome --headless=new --remote-debugging-port=...`, driven from the pixi Python's `websockets`), screenshots + `Runtime.evaluate`; override `window.confirm` for the Live dialog.
-
-## Trained-policy deployment status (2026-12-01)
-
-- Offline checks done (`packages/deploy/tools/`, run with `uv run python ...` or `pixi run -e station ...`):
-  - `replay_tracker.py raw_data/scene/rubiks_insc_nov29_2 --check-wrapper`: `CoTrackerStream` seeded with the offline queries reproduces the offline tracks within 0.6 px (1080p), commit-only or speculative, fp32 or bf16.
-  - `replay_tracker.py raw_data/scene/rubiks_insc_nov29_2`: the full live pipeline at 960x540 vs the offline points (T_base_world applied): centroid 0.2 cm (cube) / 0.5 cm (box) median, chamfer 0.4 / 1.1 cm, 90 / 97 % of slots valid, ~220 slots seen by both cameras, SAM mask IoU 0.99-1.00.
-  - `replay_policy.py`: dataset episodes through the retargeting; with `--checkpoint` the model's error vs the stay-still baseline.
-- **GPU budget** (RTX 4060 Ti, similar to the station's RTX 5060): one CoTracker3 online window call ~380 ms fp32 / ~240 ms bf16 for ~350 points (~120 ms of it the image encoder, recomputed for all 16 frames), so two cameras at 10 Hz only fit commit-only in bf16 (object points refresh every 0.8 s, ~0.35 s compute per camera). Speedups not done: cache the encoder features of the 8 overlapping frames, fewer points (`vision.n_points`), one camera.
-- **Reachability of the demos** (`replay_policy.py`, all 54 episodes): the ORCA follows the human fingertips well after IK (median 0 mm, p90 8.6 mm, pinky worst), but the human wrist sits at x ~0.30 m (objects at x ~0.46) with the fingers pointing +x, so the implied flange is ~16 cm behind it: median x 0.16 m, 76 % below `arm.workspace` x >= 0.25, and only ~1/3 of the flange poses are reachable by the Panda (single-seed `Panda.ik`). Expect the arm to be clipped; deciding between re-recording demos from a robot-like approach, relaxing the workspace after checking reachability, or another retargeting is open.
-- `station.yaml` runs `PointTrackPolicy` with `checkpoints/policy_best.pt` and `vision.enabled: true` (2026-12-01). Held-out error on the branch's own samples (3 s chunk, mean over keypoints): policy_best 11.8 cm (step 1 2.7), aina_best 12.4 cm (step 1 5.0), stay still 17.5 cm; training error 1.9 / 1.4 cm, so both overfit. `replay_policy.py --checkpoint` skips training's `clean()`/below-table cut and reads higher; the faithful numbers came from running the branch's `dataset.make_samples` on `datasets/imitate-aria` (= revision 292209e130).
-- Not done: running anything on the robot (P4 Preview, P5 Live), `pixi lock` of the `station` env, the per-episode anchor frame of the Nov 30 models, `fit_hand_scale.py`, a fingertip floor check in policy_node (the workspace only clips the flange; the fingers reach ~18 cm past it), checking the ORCA joint signs vs orca_core in Preview.
+- Anything beyond imports touches real hardware. The user often runs a station on port 8000: to try the server
+  alone use `IMITATE_DEPLOY_CONFIG=<copy of station.yaml with station.port 8001>` and `ROS_DOMAIN_ID=42`. A
+  policy_node dry run works on domain 42 with fake publishers for `/right/hand/joint_states`,
+  `/right/arm/end_effector_pose` (frame world) and `/tracker/object_points` (preview publishes actions/metrics/debug
+  and nothing on the command topics). A test subscriber on the arm command topic counts as an arm controller unless
+  its node is named `station`.
+- Never kill processes you didn't start; check with `ps` afterwards that nothing you started is left. Start test
+  processes in their own process group (`setsid bash -c 'echo $$ > pgid; exec <cmd>' &`) and stop them with
+  `kill -INT -- -<pgid>` (signalling only `pixi` leaves ros2 launch children holding port 8000).
+- `pkill -f`/`pgrep -f` patterns also match your own shell's command line; anchor them to the interpreter path.
+- `ros2` puts its env's `bin/` first on `sys.path`; an env with PySide6 has an unrelated `bin/deploy.py` that
+  shadows our package (hence the `sys.path.insert` in `robot.launch.py`).
+- `ros2 topic pub/echo` under pixi take several seconds to start; `ros2 topic echo` truncates strings unless
+  `--full-length`.
+- Dashboard UI checks: headless Chrome via CDP (`google-chrome --headless=new --remote-debugging-port=...`, driven
+  from the pixi Python's `websockets`), screenshots + `Runtime.evaluate`; override `window.confirm` for Start.
 
 ## Open items / ideas (not implemented)
 
-- **Torque handling (ported from rwr_system, recommended)**: on these Feetech motors any position command re-enables torque. rwr's hand node drops commands while torque is off and sets the goal to the current pose before re-enabling (`hold_current_pose`). Ours does neither, so after "Torque off" any hand command (a policy) re-enables the hand, and "Torque on" can snap it.
-- hand_node should detect a lost hand connection (all motors unavailable) and report it clearly instead of repeating driver warnings.
-- Optional hand smoothing: interpolate to the latest target at a fixed motor rate (e.g. 50 Hz) independent of `policy.hz`; express remaining speed limits per second instead of per tick.
-- Dashboard ideas discussed: start/stop the Franka controller over SSH (`docker start multipanda-container && docker exec -d ... ros2 launch franka_bringup ...`, SSH key auth, robot IP in `station.yaml`, check `docker ps` first since the NUC is shared), a robot setup checklist panel (NUC reachable, container running, FCI/brakes from `/paco/franka_robot_state_broadcaster/robot_state`, arm pose frame/rate, hand calibrated, cameras on USB 3), "Recover arm" button, start-on-boot for the station. Keep unlocking brakes a deliberate human action.
-- The skeleton views have no meshes (the controller's URDF references `package://viz/models/franka_panda/meshes`, not in this repo); a mesh view would need model files in `packages/deploy/assets/robot`.
-
-## Repo notes
-
-- Large artifacts are gitignored: `raw_data/` (all recordings), `*.vrs`, `output/`, `*.npz`, `*.mp4`, model weights (`*.pt`, `*.pth`), `third_party/`, `datasets/`, `.pixi/`, `*.egg-info/`, `config/orca/*/calibration.yaml`.
-- `packages/data/visualize_hand_trajectories.py` is from an older pipeline: it reads `*_hands.npz`/`*_objects.npz`/`*_table.npz` (from a removed `extract_hand_trajectories.py`, AprilTag table frame), not the current `_aina.npz`.
-- First post-process run downloads SAM 2.1-L (`sam2.1_l.pt`, into the current directory), Grounding DINO (HF cache) and CoTracker3 (torch hub cache).
+- Not yet run on the robot after the 2026-12-09 port from `debug`: Preview with the real camera + tracker, Home,
+  then Start.
+- **Torque handling (from rwr_system)**: any position command re-enables torque on these Feetech motors; rwr's hand
+  node drops commands while torque is off and sets the goal to the current pose before re-enabling. Ours does
+  neither.
+- hand_node should detect a lost hand connection (all motors unavailable) and report it clearly.
+- A fingertip floor check in policy_node (the workspace only clips the flange; the fingers reach ~18 cm past it).
+- The demos' implied flange poses are mostly behind `arm.workspace` / unreachable for the Panda (offline check of
+  all 54 episodes): expect the arm to be clipped.
+- Dashboard ideas: start/stop the Franka controller over SSH, a robot setup checklist panel, "Recover arm" button,
+  start-on-boot. Keep unlocking brakes a deliberate human action. The skeleton views have no meshes.

@@ -1,0 +1,254 @@
+{
+ "cam_world_calib": "cam_world_calib.json",
+ "cam_world_sha256": "9557e8054c165b453c957a16e85f96d19d9c24fa8b5d0cf6eff1402164d9b5b1",
+ "T_base_world": [
+  [
+   0.02781162956401075,
+   -0.9995633648179862,
+   -0.009979627986024052,
+   0.31890207377563784
+  ],
+  [
+   0.9996120622900142,
+   0.027795270744311533,
+   0.0017742177304147103,
+   -0.13712605299217215
+  ],
+  [
+   -0.001496056582734012,
+   -0.010025100398280837,
+   0.9999486282688254,
+   -0.015240649511522819
+  ],
+  [
+   0.0,
+   0.0,
+   0.0,
+   1.0
+  ]
+ ],
+ "handeye": {
+  "base_frame": [
+   "world"
+  ],
+  "sessions": [
+   "handeye_dec08_1"
+  ],
+  "tag": {
+   "dictionary": "DICT_APRILTAG_36h11",
+   "id": 2,
+   "size_mm": 38.75
+  },
+  "T_ee_tag": {
+   "shared": [
+    [
+     -0.9999144674534889,
+     0.008783343435799902,
+     0.009690751018083841,
+     0.0023032399361765142
+    ],
+    [
+     -0.008881779453261723,
+     -0.9999089208768575,
+     -0.010161886863284427,
+     -0.0016283698265003297
+    ],
+    [
+     0.00960061305070255,
+     -0.010247088804502745,
+     0.9999014078398346,
+     -0.0005224944808295269
+    ],
+    [
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ]
+   ]
+  },
+  "residuals": {
+   "n": 23,
+   "rms_px": 2.22,
+   "pos_mm_median": 5.8,
+   "pos_mm_max": 14.9,
+   "rot_deg_median": 0.74,
+   "rot_deg_max": 3.61
+  },
+  "per_observation": [
+   {
+    "pose": 0,
+    "cam": "oak_1",
+    "rms_px": 0.8,
+    "pos_mm": 7.0,
+    "rot_deg": 3.61
+   },
+   {
+    "pose": 1,
+    "cam": "oak_1",
+    "rms_px": 1.83,
+    "pos_mm": 1.8,
+    "rot_deg": 1.94
+   },
+   {
+    "pose": 2,
+    "cam": "oak_1",
+    "rms_px": 2.1,
+    "pos_mm": 9.4,
+    "rot_deg": 0.56
+   },
+   {
+    "pose": 3,
+    "cam": "oak_1",
+    "rms_px": 2.44,
+    "pos_mm": 12.1,
+    "rot_deg": 0.74
+   },
+   {
+    "pose": 4,
+    "cam": "oak_1",
+    "rms_px": 1.48,
+    "pos_mm": 3.3,
+    "rot_deg": 1.21
+   },
+   {
+    "pose": 5,
+    "cam": "oak_1",
+    "rms_px": 1.45,
+    "pos_mm": 2.4,
+    "rot_deg": 3.26
+   },
+   {
+    "pose": 6,
+    "cam": "oak_1",
+    "rms_px": 1.56,
+    "pos_mm": 5.8,
+    "rot_deg": 3.38
+   },
+   {
+    "pose": 7,
+    "cam": "oak_1",
+    "rms_px": 1.29,
+    "pos_mm": 8.6,
+    "rot_deg": 2.72
+   },
+   {
+    "pose": 8,
+    "cam": "oak_1",
+    "rms_px": 6.43,
+    "pos_mm": 14.9,
+    "rot_deg": 2.98
+   },
+   {
+    "pose": 9,
+    "cam": "oak",
+    "rms_px": 1.11,
+    "pos_mm": 7.4,
+    "rot_deg": 0.35
+   },
+   {
+    "pose": 9,
+    "cam": "oak_1",
+    "rms_px": 1.01,
+    "pos_mm": 2.3,
+    "rot_deg": 0.34
+   },
+   {
+    "pose": 10,
+    "cam": "oak",
+    "rms_px": 3.62,
+    "pos_mm": 6.0,
+    "rot_deg": 0.61
+   },
+   {
+    "pose": 10,
+    "cam": "oak_1",
+    "rms_px": 1.61,
+    "pos_mm": 2.0,
+    "rot_deg": 0.33
+   },
+   {
+    "pose": 11,
+    "cam": "oak",
+    "rms_px": 1.48,
+    "pos_mm": 5.8,
+    "rot_deg": 0.74
+   },
+   {
+    "pose": 11,
+    "cam": "oak_1",
+    "rms_px": 1.96,
+    "pos_mm": 5.4,
+    "rot_deg": 0.74
+   },
+   {
+    "pose": 12,
+    "cam": "oak",
+    "rms_px": 2.06,
+    "pos_mm": 8.2,
+    "rot_deg": 0.95
+   },
+   {
+    "pose": 12,
+    "cam": "oak_1",
+    "rms_px": 2.94,
+    "pos_mm": 1.8,
+    "rot_deg": 0.96
+   },
+   {
+    "pose": 13,
+    "cam": "oak",
+    "rms_px": 1.47,
+    "pos_mm": 4.7,
+    "rot_deg": 0.58
+   },
+   {
+    "pose": 13,
+    "cam": "oak_1",
+    "rms_px": 1.45,
+    "pos_mm": 6.6,
+    "rot_deg": 0.23
+   },
+   {
+    "pose": 14,
+    "cam": "oak",
+    "rms_px": 2.27,
+    "pos_mm": 6.8,
+    "rot_deg": 0.67
+   },
+   {
+    "pose": 14,
+    "cam": "oak_1",
+    "rms_px": 0.91,
+    "pos_mm": 2.4,
+    "rot_deg": 0.7
+   },
+   {
+    "pose": 15,
+    "cam": "oak",
+    "rms_px": 1.27,
+    "pos_mm": 7.1,
+    "rot_deg": 0.23
+   },
+   {
+    "pose": 15,
+    "cam": "oak_1",
+    "rms_px": 0.62,
+    "pos_mm": 4.1,
+    "rot_deg": 0.59
+   }
+  ],
+  "scale_check": {
+   "s": 0.99571,
+   "square_mm_implied": 29.871,
+   "residuals": {
+    "n": 23,
+    "rms_px": 1.99,
+    "pos_mm_median": 3.8,
+    "pos_mm_max": 12.1,
+    "rot_deg_median": 0.73,
+    "rot_deg_max": 3.49
+   }
+  }
+ }
+}

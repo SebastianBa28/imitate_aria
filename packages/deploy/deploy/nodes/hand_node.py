@@ -4,8 +4,7 @@ Subscribes HAND_COMMAND (JointState, rad, any subset of joints by name), publish
 (JointState, rad, all 17 joints) at hand.state_hz. Services: HAND_ESTOP (true = release torque and
 disconnect; restart the node afterwards) and HAND_TORQUE.
 
-Every command is clamped to the ranges of motion and, if hand.max_step_deg is set, to that far from the previous
-command. Unlike rwr_system, a hand without calibration.yaml does not calibrate on its own:
+Every command is clamped to the ranges of motion, then sent to the motors as is (no step limit). Unlike rwr_system, a hand without calibration.yaml does not calibrate on its own:
 start with -p calibrate:=true to do that deliberately (the fingers move through their full range).
 
     python -m deploy.nodes.hand_node [--ros-args -p calibrate:=true]
@@ -19,7 +18,7 @@ from std_srvs.srv import SetBool
 
 from deploy import config as cfg
 from deploy.ros_util import joint_state_msg
-from imitate_common import contract, hand
+from kinematics import contract, hand
 
 
 class OrcaBackend:
@@ -28,7 +27,7 @@ class OrcaBackend:
 
         self._hc = OrcaHandV2(config_path)
         if tuple(self._hc.joint_ids) != hand.JOINT_NAMES:
-            raise RuntimeError(f"orca config joint_ids {self._hc.joint_ids} differ from imitate_common.hand.JOINT_NAMES")
+            raise RuntimeError(f"orca config joint_ids {self._hc.joint_ids} differ from kinematics.hand.JOINT_NAMES")
         if not self._hc.calibrated and not calibrate:
             raise RuntimeError(f"no calibration.yaml next to {config_path}: restore your backup, "
                                "or start with -p calibrate:=true to calibrate (the hand moves)")
@@ -54,10 +53,8 @@ class HandNode(Node):
         conf = cfg.load()
         self.hc = conf["hand"]
         calibrate = self.declare_parameter("calibrate", False).value
-        self.backend = OrcaBackend(cfg.resolve(self.hc["config_dir"]) / "config.yaml", calibrate)
+        self.backend = OrcaBackend(cfg.resolve(self.hc["config"]), calibrate)
 
-        step = self.hc.get("max_step_deg")
-        self.max_step = None if step is None else np.deg2rad(step)  # None: commands go straight through
         q0, _ = self.backend.read()
         q0 = np.deg2rad(q0)
         self.last_cmd = np.where(np.isnan(q0), hand.NEUTRAL_RAD, q0)
@@ -74,7 +71,7 @@ class HandNode(Node):
             return
         q = hand.reorder(msg.name, msg.position)
         q = np.where(np.isnan(q), self.last_cmd, q)  # joints not in the message keep their last command
-        q = hand.step_limit(self.last_cmd, hand.clamp_rad(q), self.max_step)
+        q = hand.clamp_rad(q)
         self.last_cmd = q
         self.backend.command(np.rad2deg(q))
 

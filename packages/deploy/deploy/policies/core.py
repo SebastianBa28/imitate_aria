@@ -1,7 +1,7 @@
 """Loads the trained point-track model and runs one prediction (torch; pixi `vision` feature).
 
-Models (policy.model.module): deploy.policies.models.vn_transformer:Policy (packages/policy/model.py, train.py)
-and deploy.policies.models.aina:AinaPolicy (AINA's network, aina_fit.py), both on origin/imitation_learning_force.
+Models (policy.model.module): deploy.policies.vn_transformer:Policy (packages/policy/model.py, train.py) and
+deploy.policies.models.aina:AinaPolicy (AINA's network, aina_fit.py), both on origin/imitation_learning_force.
 Checkpoint formats: a bare state_dict (policy_*.pt), {"model": state_dict, "opt", ...} (train.py's last.pt) or
 {"model": state_dict, "mean", "std"} (aina_fit.py). Normalisation: per-axis mean/std over all training points;
 the model sees (x - mean) / std and its output is unnormalised. Taken from policy.model.stats (a stats.pt) if set,
@@ -14,7 +14,7 @@ import torch
 
 from deploy import config as cfg
 
-DEFAULT_MODEL = "deploy.policies.models.vn_transformer:Policy"
+DEFAULT_MODEL = "deploy.policies.vn_transformer:Policy"
 
 
 def _load(path, device):

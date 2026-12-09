@@ -41,13 +41,15 @@ def camera_info(cam):
 OBJECT_POINTS = "/tracker/object_points"   # sensor_msgs/PointCloud2 in ARM_FRAME: fields x, y, z (float32, NaN =
                                            # not tracked now), obj_id (uint8); fixed slots per object (station.yaml
                                            # vision.n_points); stamp = capture time of the newest frame used
-TRACKER_STATE = "/tracker/state"           # std_msgs/String, JSON, latched: idle|initializing|tracking|lost, message
-TRACKER_METRICS = "/tracker/metrics"       # std_msgs/String, JSON per update (latency, valid points per object, ...)
 TRACKER_COMMAND = "/tracker/command"       # std_msgs/String: init (segment + start tracking) | stop
+TRACKER_STATE = "/tracker/state"           # std_msgs/String, JSON, latched: idle|initializing|tracking|lost, message
+TRACKER_METRICS = "/tracker/metrics"       # std_msgs/String, one JSON object per tracking tick (tracker_node.tick_metrics)
 
 # policy
-POLICY_ACTION_HAND = "/policy/action_hand"         # JointState, published in preview and live
-POLICY_ACTION_ARM = "/policy/action_arm"           # PoseStamped, published in preview and live
-POLICY_METRICS = "/policy/metrics"                 # std_msgs/String, JSON (see policy_node)
-POLICY_STATE = "/policy/state"                     # std_msgs/String, JSON, latched
-POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|stop|reset|home|live|preview; result shows in POLICY_STATE
+POLICY_ACTION_HAND = "/policy/action_hand"         # JointState: the policy's hand target, while previewing or running
+POLICY_ACTION_ARM = "/policy/action_arm"           # PoseStamped: its flange target (after the workspace clip), same
+POLICY_METRICS = "/policy/metrics"                 # std_msgs/String, JSON per tick (see policy_node.publish_metrics)
+POLICY_STATE = "/policy/state"                     # std_msgs/String, JSON, latched (status, message, steps, ...)
+POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|preview|stop|reset|home; result in POLICY_STATE
+POLICY_DEBUG = "/policy/debug"                     # std_msgs/String, one JSON object per tick while running/previewing
+                                                   # (policy_node.publish_debug: prediction, target, flange step)

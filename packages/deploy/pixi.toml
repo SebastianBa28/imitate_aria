@@ -1,8 +1,7 @@
-# Robot-side environment (ROS 2 Jazzy from RoboStack), separate from the repo's uv env.
+# Robot-side environment (ROS 2 Jazzy from RoboStack).
 #
 #   cd packages/deploy
-#   pixi run test            # unit tests
-#   pixi run -e hw real      # ORCA hand + 2 OAK cameras + dashboard (the Franka controller runs on the NUC)
+#   pixi run -e hw real      # ORCA hand + OAK camera(s) + policy node + dashboard (the Franka controller runs on the NUC)
 #   pixi run -e station real-vision   # + object tracker (torch, GPU) for the trained policy
 #   (the dashboard is a static page in packages/dashboard/web, served by the station: no build step)
 
@@ -25,13 +24,12 @@ ros-jazzy-ros-base = "*"        # rclpy, launch, ros2 CLI, common_interfaces, ro
 numpy = "*"
 pyyaml = "*"
 opencv = "*"
-fastapi = "*"
+fastapi-core = "<0.165.1"      # 0.165.2 imports conda-forge opentelemetry.logs, which is broken (Dec 2026); not `fastapi` (adds CLI + OpenTelemetry)
 uvicorn = ">=0.34.2,<0.35"   # orca_core 0.5.2 (hw) requires this range; default and hw share a solve group
 websockets = "*"
-pytest = "*"
 
 [pypi-dependencies]
-imitate-common = { path = "../common", editable = true }
+imitate-kinematics = { path = "../kinematics", editable = true }
 imitate-deploy = { path = ".", editable = true }
 
 # --- hardware drivers: only on the robot machine -------------------------------------------
@@ -46,7 +44,7 @@ orca_core = "==0.5.2"
 depthai = "==2.32.0.0"   # Luxonis OAK-D Pro (deploy/nodes/oak_node.py); 2.x API, same pin as the in-scene recorder
 
 # --- vision + trained policy: torch on the GPU (tracker_node, PointTrackPolicy) ------------------
-# CUDA 12.8 wheels (the RTX 50 series needs sm_120); the uv env at the repo root uses the same index.
+# CUDA 12.8 wheels (the RTX 50 series needs sm_120).
 [feature.vision.system-requirements]
 cuda = "12.8"
 
@@ -57,11 +55,9 @@ pillow = "*"
 torch = { version = ">=2.7", index = "https://download.pytorch.org/whl/cu128" }
 torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu128" }
 transformers = ">=4.56"   # Grounding DINO + SAM 2 (Sam2Model); weights in the HF cache
-av = "*"                  # tools/replay_tracker.py reads packed recordings
 
 [feature.vision.tasks]
 real-vision = { cmd = "ros2 launch launch/robot.launch.py tracker:=true", env = { ROS_DOMAIN_ID = "7" } }
-replay-tracker = "python tools/replay_tracker.py"
 
 [environments]
 default = { solve-group = "main" }
@@ -69,6 +65,5 @@ hw = { features = ["hw"], solve-group = "main" }
 station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
 
 [tasks]
-test = "pytest -q tests ../common/tests"
 # ROS domain 7 = the Franka controller's (multipanda_ros2 on the NUC)
 real = { cmd = "ros2 launch launch/robot.launch.py", env = { ROS_DOMAIN_ID = "7" } }

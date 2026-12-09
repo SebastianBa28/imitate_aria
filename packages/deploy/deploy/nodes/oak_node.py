@@ -6,7 +6,11 @@ deploy.hw.oak.assign) without racing each other. Per camera <cam>, publishes col
 the colour (16UC1, mm) and the colour CameraInfo on contract.camera_*(<cam>), at cameras.width x height
 (station.yaml). Stamps are the capture time. If any camera fails to open, the node stops.
 
-    python -m deploy.nodes.oak_node
+    python -m deploy.nodes.oak_node                                   # all of contract.CAMERAS
+    python -m deploy.nodes.oak_node --ros-args -p cameras:="[oak_1]"  # only these (e.g. one camera plugged in)
+
+With cameras.mxid pinned (station.yaml), each name opens its own unit, so a subset still gets the right
+calibration; the other cameras need not be connected.
 """
 import signal
 import threading
@@ -14,14 +18,15 @@ import time
 
 import cv2
 import rclpy
+from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
 
 from deploy import config as cfg
-from deploy.hw.oak import OakCamera, assign, check_size, connected_mxids
+from deploy.hw.oak import OakCamera, assign, check_size, connected_mxids, lens_for
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, camera_info_msg, image_msg
-from imitate_common import contract
+from kinematics import contract
 
 
 class OakNode(Node):
@@ -30,12 +35,17 @@ class OakNode(Node):
         conf = cfg.load()["cameras"]
         w, h, fps = conf["width"], conf["height"], conf["fps"]
         check_size(w, h)
-        mxids = assign(contract.CAMERAS, conf.get("mxid"), connected_mxids())
+        names = list(self.declare_parameter("cameras", list(contract.CAMERAS),
+                                            ParameterDescriptor(dynamic_typing=True)).value)
+        if not names or any(n not in contract.CAMERAS for n in names):
+            raise ValueError(f"cameras must be a non-empty subset of {list(contract.CAMERAS)}, got {names}")
+        mxids = assign(names, conf.get("mxid"), connected_mxids())
         self.wall_minus_mono = time.time() - time.monotonic()   # depthai timestamps are host steady_clock
         self.cams, self.threads, self.running = {}, [], True
         try:
-            for name in contract.CAMERAS:
-                self.cams[name] = OakCamera(mxids[name], w, h, fps, conf.get("ir_projector_ma", 0))
+            for name in names:
+                self.cams[name] = OakCamera(mxids[name], w, h, fps, conf.get("ir_projector_ma", 0),
+                                            **lens_for(conf, name))
         except Exception:
             self.stop()
             raise
@@ -50,7 +60,9 @@ class OakNode(Node):
             if cam.usb not in ("SUPER", "SUPER_PLUS"):
                 self.get_logger().warn(f"{name} on USB {cam.usb}: use a USB 3 port/cable, or frames will drop")
             self.get_logger().info(f"{name}: {cam.product} {cam.mxid}, colour {w}x{h} @ {fps} fps, depth aligned "
-                                   f"to colour, USB {cam.usb}, lens {cam.lens}")
+                                   f"to colour, USB {cam.usb}, lens {cam.lens}"
+                                   + ("" if cam.lens == cam.lens_factory else
+                                      f" (factory {cam.lens_factory}, focal x{cam.focal_scale:.4f})"))
             t = threading.Thread(target=self.loop, args=(name, cam, frame, color_pub, depth_pub), daemon=True)
             t.start()
             self.threads.append(t)
@@ -73,7 +85,7 @@ class OakNode(Node):
             c, d = group["rgb"], group["depth"]
             t = c.getTimestamp().total_seconds() + self.wall_minus_mono
             stamp = Time(nanoseconds=int(t * 1e9)).to_msg()
-            rgb = cv2.cvtColor(c.getCvFrame(), cv2.COLOR_BGR2RGB)
+            rgb = cv2.cvtColor(cam.bgr(c), cv2.COLOR_BGR2RGB)
             color_pub.publish(image_msg(stamp, frame, rgb, "rgb8"))
             depth_pub.publish(image_msg(stamp, frame, d.getFrame(), "16UC1"))
 

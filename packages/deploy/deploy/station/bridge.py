@@ -13,9 +13,12 @@ from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, pose_from_msg
-from imitate_common import contract, hand
+from kinematics import contract, hand
 
-POLICY_COMMANDS = ("start", "stop", "reset", "home", "live", "preview")
+POLICY_COMMANDS = ("start", "preview", "stop", "reset", "home")
+# tracker_node's per-tick metrics that are worth a chart (the rest are tick counters and epoch timestamps:
+# tick, t_start, t_end, t_frame.<cam>). Keys after flattening one level ("compute.oak_1", "valid.rubiks cube").
+TRACKER_CHART_KEYS = ("compute.", "valid.", "lag", "dropped", "published", "two_view", "disagree")
 
 
 class EventLog:
@@ -35,9 +38,10 @@ class EventLog:
 
 
 class StationBridge(Node):
-    def __init__(self, store, health, events):
+    def __init__(self, store, health, events, cameras=contract.CAMERAS):
         super().__init__("station")
         self.store, self.health, self.events = store, health, events
+        self.cameras = list(cameras)
         names = list(hand.JOINT_NAMES)
         for key, unit in (("hand.q", "rad"), ("hand.qd", "rad/s"), ("hand.cmd", "rad"), ("policy.hand", "rad")):
             store.define(key, hand.NUM_JOINTS, names, unit)
@@ -53,7 +57,7 @@ class StationBridge(Node):
 
         self.policy_state = {}
         self.tracker_state = {}
-        self.channels = [f"{cam}.{kind}" for cam in contract.CAMERAS for kind in ("color", "depth")]
+        self.channels = [f"{cam}.{kind}" for cam in self.cameras for kind in ("color", "depth")]
         self.camera = {ch: None for ch in self.channels}   # channel -> (msg, seq)
         self._seq = {ch: 0 for ch in self.channels}
         self._lock = threading.Lock()
@@ -71,7 +75,7 @@ class StationBridge(Node):
         self.create_subscription(String, contract.TRACKER_STATE, self.on_tracker_state, LATCHED_QOS)
         self.create_subscription(PointCloud2, contract.OBJECT_POINTS, lambda m: self.health.tick(contract.OBJECT_POINTS), 5)
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
-        for cam in contract.CAMERAS:
+        for cam in self.cameras:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
                 self.create_subscription(Image, topic, self.image_to(f"{cam}.{kind}", topic), SENSOR_QOS)
 
@@ -120,7 +124,7 @@ class StationBridge(Node):
         self.health.tick(contract.POLICY_ACTION_ARM, t)
         self.store.add("policy.arm", t, pose_from_msg(msg)[0])
 
-    def on_metrics(self, msg, topic=contract.POLICY_METRICS, prefix="metric"):
+    def on_metrics(self, msg, topic=contract.POLICY_METRICS, prefix="metric", keep=None):
         t = time.time()
         self.health.tick(topic, t)
         try:
@@ -133,14 +137,18 @@ class StationBridge(Node):
                 flat.update({f"{k}.{kk}": vv for kk, vv in v.items()})
             else:
                 flat[k] = v
+        if keep:
+            flat = {k: v for k, v in flat.items() if k.startswith(keep)}
         for k, v in flat.items():
-            if k != "t" and isinstance(v, (int, float)) and not isinstance(v, bool):
+            if isinstance(v, bool):
+                v = float(v)     # tracker flags (published, two_view) chart as 0/1
+            if k != "t" and isinstance(v, (int, float)):
                 self.store.add(f"{prefix}.{k}", t, [v])
             elif k != "t" and v is None:
                 self.store.add(f"{prefix}.{k}", t, [np.nan])
 
     def on_tracker_metrics(self, msg):
-        self.on_metrics(msg, contract.TRACKER_METRICS, "metric.tracker")
+        self.on_metrics(msg, contract.TRACKER_METRICS, "metric.tracker", keep=TRACKER_CHART_KEYS)
 
     def on_tracker_state(self, msg):
         try:
@@ -169,8 +177,8 @@ class StationBridge(Node):
             refused = ": " in msg and not msg.endswith(": ok") and not msg.startswith("home:")
             level = "error" if state.get("status") == "fault" else "warn" if refused else "info"
             self.events.add(level, "policy", state["message"])
-        elif old and (state.get("status"), state.get("mode")) != (old.get("status"), old.get("mode")):
-            self.events.add("info", "policy", f"{state.get('status')} ({state.get('mode')})")
+        elif old and state.get("status") != old.get("status"):
+            self.events.add("info", "policy", str(state.get("status")))
 
     def image_to(self, channel, topic):
         def cb(msg):

@@ -16,41 +16,15 @@
     <div class="topbar-status">
       <span id="conn" class="pill" data-tone="muted"><span class="dot"></span><span class="label">Connecting…</span></span>
       <span id="policy-pill" class="pill" data-tone="muted"><span class="dot"></span><span class="label">Policy: unknown</span></span>
-      <span id="mode-pill" class="pill mode" data-mode="unknown">Mode: –</span>
     </div>
     <button id="estop" class="estop" title="Stops the policy and releases the hand's torque (key: Esc). Software only: keep the physical E-stops within reach.">
       E-STOP <kbd>Esc</kbd>
     </button>
   </header>
 
-  <div id="live-banner" class="live-banner" hidden>LIVE: commands are sent to the robot</div>
+  <div id="live-banner" class="live-banner" hidden>RUNNING: the policy is moving the robot</div>
 
   <main class="grid">
-    <!-- processes started by the station (deploy/station/supervisor.py) -->
-    <section class="card full" id="proc-card" aria-labelledby="proc-h">
-      <div class="card-head">
-        <h2 id="proc-h">Processes <span id="proc-profile" class="muted"></span></h2>
-        <button id="proc-start-all" class="primary small">Start all</button>
-        <button id="proc-stop-all" class="small">Stop all</button>
-      </div>
-      <p id="proc-refusal" class="message" data-level="error" hidden></p>
-      <div class="proc-body">
-        <div>
-          <table class="procs">
-            <thead><tr><th>Process</th><th>Status</th><th>Details</th><th class="r">Actions</th></tr></thead>
-            <tbody id="proc-body"></tbody>
-          </table>
-          <p id="proc-result" class="cmd-result" aria-live="polite"></p>
-          <p class="hint">Processes started here stop when the station stops. "External" means the topic is already
-            published by a process started elsewhere (e.g. <code>pixi run -e hw real</code>).</p>
-        </div>
-        <div class="proc-log">
-          <h3 id="proc-log-h">Log</h3>
-          <pre id="proc-log" class="log" tabindex="0" aria-live="off"></pre>
-        </div>
-      </div>
-    </section>
-
     <!-- policy control -->
     <section class="card" id="policy-card" aria-labelledby="policy-h">
       <h2 id="policy-h">Policy</h2>
@@ -64,20 +38,14 @@
       <p id="p-message" class="message" hidden></p>
 
       <div class="controls">
-        <button data-policy="start" class="primary">Start</button>
+        <button data-policy="preview" title="Run the policy on the live state and show what it would do; nothing is sent to the robot">Preview</button>
+        <button data-policy="start" class="danger-outline" title="Run the policy and send its actions to the hand and arm">Start</button>
         <button data-policy="stop">Stop</button>
         <button data-policy="home">Home</button>
         <button data-policy="reset">Reset</button>
       </div>
-
-      <div class="mode-row">
-        <span class="muted">Mode</span>
-        <div class="segmented" role="group" aria-label="Policy mode">
-          <button data-policy="preview">Preview</button>
-          <button data-policy="live" class="danger-outline">Live</button>
-        </div>
-      </div>
-      <p class="hint" id="mode-hint">Mode only changes while the policy is idle.</p>
+      <p class="hint">Preview runs the policy without moving the robot (its actions show in green). Start moves the
+        robot: targets are clamped to the hand ROMs and clipped to the arm workspace, with no speed limit. Stop a preview before starting.</p>
 
       <h3>Objects</h3>
       <dl class="facts">
@@ -158,7 +126,7 @@
         <span class="legend">
           <span><i style="--k: var(--s1)"></i>measured</span>
           <span><i style="--k: var(--s2)"></i>commanded</span>
-          <span><i style="--k: var(--s3)"></i>policy (preview)</span>
+          <span><i style="--k: var(--s3)"></i>policy target</span>
         </span>
       </div>
       <canvas id="arm-view" class="skel" aria-label="Arm skeleton from the joint angles, with the commanded end-effector position"></canvas>
@@ -177,7 +145,7 @@
         <span class="legend">
           <span><i style="--k: var(--s1)"></i>achieved</span>
           <span><i style="--k: var(--s2)"></i>commanded</span>
-          <span><i style="--k: var(--s3)"></i>policy (preview)</span>
+          <span><i style="--k: var(--s3)"></i>policy target</span>
         </span>
       </div>
       <canvas id="hand-view" class="skel" aria-label="Hand skeleton: achieved and commanded joint angles"></canvas>

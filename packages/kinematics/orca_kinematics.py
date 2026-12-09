@@ -14,7 +14,7 @@ from . import hand
 from .urdf import axis_angle_matrix as _axis_angle_matrix
 from .urdf import load_joints
 
-URDF_PATH = Path(__file__).parent / "assets" / "orcahand_v2_right.urdf"
+URDF_PATH = Path(__file__).parent / "orcahand_v2_right.urdf"
 FINGERS = ("thumb", "index", "middle", "ring", "pinky")  # same order as Aria landmarks 0-4
 
 

@@ -5,14 +5,6 @@ import numpy as np
 
 
 @dataclass
-class CameraFrame:
-    color: np.ndarray | None = None   # (H, W, 3) uint8 RGB
-    depth: np.ndarray | None = None   # (H, W) uint16 mm, aligned to color, 0 = no depth
-    k: np.ndarray | None = None       # (3, 3) colour intrinsics
-    t: float | None = None            # ROS clock time the colour image arrived
-
-
-@dataclass
 class ObjectPoints:
     xyz: np.ndarray                   # (N, 3) m in ARM_FRAME (robot base), NaN = not tracked now
     obj_id: np.ndarray                # (N,) object index (station.yaml vision.prompts order); fixed slots
@@ -22,10 +14,9 @@ class ObjectPoints:
 @dataclass
 class Observation:
     t: float                       # seconds, ROS clock
-    hand_q: np.ndarray             # (17,) rad, imitate_common.hand.JOINT_NAMES order
+    hand_q: np.ndarray             # (17,) rad, kinematics.hand.JOINT_NAMES order
     arm_pos: np.ndarray | None     # (3,) m in ARM_FRAME, None if the arm is not used
     arm_quat: np.ndarray | None    # (4,) x, y, z, w
-    cameras: dict = field(default_factory=dict)  # name (contract.CAMERAS) -> CameraFrame, only if Policy.needs_images
     objects: ObjectPoints | None = None          # from tracker_node, only if Policy.needs_object_points
 
 
@@ -38,7 +29,6 @@ class Action:
 
 
 class Policy:
-    needs_images = False
     needs_object_points = False     # policy_node subscribes to OBJECT_POINTS and faults if they go stale
 
     def __init__(self, checkpoint, conf):

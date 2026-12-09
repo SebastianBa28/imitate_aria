@@ -1,4 +1,5 @@
-"""Starts the whole robot station with one command: ORCA hand, the OAK cameras, policy node and dashboard.
+"""Starts the whole robot station with one command: ORCA hand, the OAK cameras (station.yaml cameras.use),
+the object tracker, the policy node and the dashboard.
 The Franka controller runs on its own machine (the NUC).
 
     ros2 launch launch/robot.launch.py
@@ -26,10 +27,11 @@ def process(cmd, name):
 
 def setup(context):
     get = lambda name: context.launch_configurations[name].lower()  # noqa: E731
+    conf = cfg.load()
     tracker = get("tracker")
     if tracker == "auto":
-        tracker = "true" if (cfg.load().get("vision") or {}).get("enabled") else "false"
-    comps = components(calibrate=get("calibrate") == "true", policy=get("policy") == "true", tracker=tracker == "true")
+        tracker = "true" if (conf.get("vision") or {}).get("enabled") else "false"
+    comps = components(conf, calibrate=get("calibrate") == "true", policy=get("policy") == "true", tracker=tracker == "true")
     nodes = [process(c.argv(), c.label) for c in comps]
     if get("station") == "true":
         nodes.append(process([sys.executable, "-m", "deploy.station.server"], "station"))

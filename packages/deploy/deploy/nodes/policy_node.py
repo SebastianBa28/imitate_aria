@@ -1,40 +1,38 @@
 """Runs a policy at policy.hz and is the only node that sends policy commands to the robot.
 
-Commands (std_msgs/String on POLICY_COMMAND): start, stop, reset, home, live, preview.
-- preview (default at startup): actions are published on /policy/action_* only, the robot does not move.
-- live: actions also go to HAND_COMMAND / ARM_POSE_CMD. Mode can only change while idle.
-Safety, applied to every action in both modes (so preview shows what live would send):
-hand targets clamped to the ROMs and stepped by at most hand.max_step_deg per tick from the last
-target; arm targets clipped to arm.workspace and stepped by arm.max_step_m / max_step_deg per tick.
-Stale observations (older than *.stale_s; object points: vision.stale_s, when the policy needs them) or a
-policy exception stop the run with status "fault".
-Live only: an arm command is never more than arm.max_lead_m ahead of the measured pose (a stalled or
-lagging arm cannot wind up commands, as in rwr_system's arm init), and start/home refuse when no
-arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other than ARM_FRAME.
-
-Publishes POLICY_STATE (latched JSON) and POLICY_METRICS (JSON per tick):
-latency_ms, loop_hz, obs_age_ms.{hand,arm,<camera>,objects}, hand_clip_deg, arm_clip_mm, policy.<info keys>.
+Commands (std_msgs/String on POLICY_COMMAND): start, preview, stop, reset, home. While running, every action goes to
+HAND_COMMAND / ARM_POSE_CMD (start moves the robot). preview runs the policy the same way on the measured state
+but sends nothing to the robot (no arm controller needed): its targets show on the dashboard in green.
+While running or previewing, every tick is published on POLICY_DEBUG (JSON: the policy's prediction and target,
+the flange command after the workspace clip, its step from the measured flange; publish_debug).
+Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
+clipped to arm.workspace. There is no step or lead limit: a far target is sent in one command.
+Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
+than ARM_FRAME. Stale observations (older than *.stale_s; object
+points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
+For the dashboard: POLICY_STATE (latched JSON, 1 Hz and on every change: status, message ("<cmd>: ok|<reason>"),
+steps, plugin, uses_arm, home_configured), POLICY_ACTION_HAND / POLICY_ACTION_ARM (the targets after the clamps,
+every tick while previewing, running or homing) and POLICY_METRICS (JSON per tick: latency_ms, loop_hz,
+obs_age_ms.{hand,arm,objects}, hand_clip_deg, arm_clip_mm, policy.<Action.info keys>).
 
     python -m deploy.nodes.policy_node
 """
 import importlib
 import json
 import time
-from dataclasses import replace
 
 import numpy as np
 import rclpy
 from geometry_msgs.msg import PoseStamped
 from rclpy.node import Node
-from sensor_msgs.msg import CameraInfo, Image, JointState, PointCloud2
+from sensor_msgs.msg import JointState, PointCloud2
 from std_msgs.msg import String
 
 from deploy import config as cfg
-from deploy.policies.base import CameraFrame, ObjectPoints, Observation
-from deploy.ros_util import (LATCHED_QOS, SENSOR_QOS, image_to_numpy, joint_state_msg, points_from_msg,
-                             pose_from_msg, pose_msg, stamp_to_sec)
-from imitate_common import contract, hand
-from imitate_common.transforms import quat_normalize, step_pose
+from deploy.policies.base import ObjectPoints, Observation
+from deploy.ros_util import LATCHED_QOS, joint_state_msg, points_from_msg, pose_from_msg, pose_msg, stamp_to_sec
+from kinematics import contract, hand
+from kinematics.transforms import quat_normalize, quat_to_matrix
 
 
 def load_policy(conf):
@@ -49,47 +47,38 @@ class PolicyNode(Node):
         pc, ac = self.conf["policy"], self.conf["arm"]
         self.policy = load_policy(self.conf)
         self.uses_arm = bool(pc.get("uses_arm", True))
-        hs = self.conf["hand"].get("max_step_deg")
-        self.hand_step = None if hs is None else np.deg2rad(hs)  # None: no per-tick limit
-        self.arm_step_m, self.arm_step_rad = ac["max_step_m"], np.deg2rad(ac["max_step_deg"])
         ws = ac["workspace"]
         self.ws_lo = np.array([ws["x"][0], ws["y"][0], ws["z"][0]])
         self.ws_hi = np.array([ws["x"][1], ws["y"][1], ws["z"][1]])
         self.home = None if ac.get("home") is None else np.asarray(ac["home"], dtype=np.float64)
         self.hand_stale, self.arm_stale = pc["stale_s"], ac["stale_s"]
-        self.arm_max_lead = ac.get("max_lead_m", 0.02)
         self.arm_frame = None
 
-        self.status, self.mode, self.message, self.steps = "idle", "preview", "", 0
+        self.status, self.message, self.steps = "idle", "", 0
+        self.last_tick = None
         self.hand_q = self.arm = None
         self.t_hand = self.t_arm = None
-        self.cams = {cam: CameraFrame() for cam in contract.CAMERAS} if self.policy.needs_images else {}
         self.needs_objects = bool(getattr(self.policy, "needs_object_points", False))
         self.objects, self.t_objects = None, None
         self.obj_stale = float((self.conf.get("vision") or {}).get("stale_s", 2.0))
         self.last_hand = self.last_arm = None
-        self.last_tick = None
 
         self.create_subscription(JointState, contract.HAND_STATE, self.on_hand, 10)
         self.create_subscription(PoseStamped, contract.ARM_POSE, self.on_arm, 10)
-        if self.policy.needs_images:
-            for cam, frame in self.cams.items():
-                self.create_subscription(Image, contract.camera_color(cam), self.on_color(frame), SENSOR_QOS)
-                self.create_subscription(Image, contract.camera_depth(cam), self.on_depth(frame), SENSOR_QOS)
-                self.create_subscription(CameraInfo, contract.camera_info(cam), self.on_info(frame), LATCHED_QOS)
         if self.needs_objects:
             self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
         self.create_subscription(String, contract.POLICY_COMMAND, self.on_command, 10)
-        self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
-        self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
         self.hand_cmd_pub = self.create_publisher(JointState, contract.HAND_COMMAND, 10)
         self.arm_cmd_pub = self.create_publisher(PoseStamped, contract.ARM_POSE_CMD, 10)
+        self.debug_pub = self.create_publisher(String, contract.POLICY_DEBUG, 10)
+        self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
+        self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
         self.metrics_pub = self.create_publisher(String, contract.POLICY_METRICS, 10)
         self.state_pub = self.create_publisher(String, contract.POLICY_STATE, LATCHED_QOS)
         self.create_timer(1.0 / pc["hz"], self.tick)
         self.create_timer(1.0, self.publish_state)
         self.publish_state()
-        self.get_logger().info(f"policy {pc['plugin']} at {pc['hz']} Hz, mode preview")
+        self.get_logger().info(f"policy {pc['plugin']} at {pc['hz']} Hz, idle")
 
     # --- inputs ---------------------------------------------------------------------------
     def now(self):
@@ -101,21 +90,6 @@ class PolicyNode(Node):
     def on_arm(self, msg):
         self.arm, self.t_arm = pose_from_msg(msg), self.now()
         self.arm_frame = msg.header.frame_id
-
-    def on_color(self, frame):
-        def cb(msg):
-            frame.color, frame.t = image_to_numpy(msg), self.now()
-        return cb
-
-    def on_depth(self, frame):
-        def cb(msg):
-            frame.depth = image_to_numpy(msg)
-        return cb
-
-    def on_info(self, frame):
-        def cb(msg):
-            frame.k = np.array(msg.k).reshape(3, 3)
-        return cb
 
     def on_objects(self, msg):
         xyz, obj_id = points_from_msg(msg)
@@ -144,8 +118,8 @@ class PolicyNode(Node):
         return None
 
     def arm_controller_reason(self):
-        """Live only: someone other than the dashboard station must listen to arm commands."""
-        if self.mode != "live" or not self.uses_arm:
+        """Someone other than the dashboard station must listen to arm commands before the arm is driven."""
+        if not self.uses_arm:
             return None
         listeners = [i for i in self.get_subscriptions_info_by_topic(contract.ARM_POSE_CMD) if i.node_name != "station"]
         if not listeners:
@@ -156,7 +130,6 @@ class PolicyNode(Node):
         return Observation(t=self.now(), hand_q=self.hand_q.copy(),
                            arm_pos=self.arm[0].copy() if self.uses_arm else None,
                            arm_quat=self.arm[1].copy() if self.uses_arm else None,
-                           cameras={cam: replace(f) for cam, f in self.cams.items()},
                            objects=self.objects)
 
     # --- commands -------------------------------------------------------------------------
@@ -165,38 +138,32 @@ class PolicyNode(Node):
         ok, why = self.run_command(cmd)
         self.message = f"{cmd}: {'ok' if ok else why}"
         if ok:  # rclpy forbids one call site logging at two severities
-            self.get_logger().info(self.message)
+            self.get_logger().info(f"{self.message}, status {self.status}")
         else:
             self.get_logger().warning(self.message)
         self.publish_state()
 
     def run_command(self, cmd):
-        if cmd == "stop":
+        if cmd in ("stop", "reset"):
             self.status = "idle"
+            if cmd == "reset":
+                self.steps = 0
             return True, ""
-        if cmd == "reset":
-            self.status, self.steps = "idle", 0
-            return True, ""
-        if cmd in ("live", "preview"):
-            if self.status != "idle":
-                return False, "stop first: mode only changes while idle"
-            self.mode = cmd
-            return True, ""
-        if cmd in ("start", "home"):
+        if cmd in ("start", "preview", "home"):
             if self.status not in ("idle", "fault"):
                 return False, f"already {self.status}"
-            reason = self.stale_reason() or self.arm_controller_reason()
+            reason = self.stale_reason() or (None if cmd == "preview" else self.arm_controller_reason())
             if reason:
                 return False, reason
             self.last_hand = self.hand_q.copy()
             self.last_arm = (self.arm[0].copy(), self.arm[1].copy()) if self.uses_arm else None
-            if cmd == "start":
+            if cmd in ("start", "preview"):
                 try:
                     self.policy.reset(self.observation())
                 except Exception as e:
                     return False, f"policy reset failed: {e}"
                 self.steps = 0
-            self.status = "running" if cmd == "start" else "homing"
+            self.status = {"start": "running", "preview": "preview", "home": "homing"}[cmd]
             return True, ""
         return False, "unknown command"
 
@@ -210,14 +177,14 @@ class PolicyNode(Node):
         now = time.perf_counter()
         loop_hz = None if self.last_tick is None else 1.0 / max(now - self.last_tick, 1e-6)
         self.last_tick = now
-        if self.status not in ("running", "homing"):
+        if self.status not in ("running", "preview", "homing"):
             return
         reason = self.stale_reason()
         if reason:
             return self.fault(reason)
 
         info, latency_ms = {}, 0.0
-        if self.status == "running":
+        if self.status in ("running", "preview"):
             t0 = time.perf_counter()
             try:
                 action = self.policy.act(self.observation())
@@ -234,40 +201,39 @@ class PolicyNode(Node):
         hand_clip = arm_clip = 0.0
         if hand_t is not None:
             raw = np.asarray(hand_t, dtype=np.float64)
-            self.last_hand = hand.step_limit(self.last_hand, hand.clamp_rad(raw), self.hand_step)
+            self.last_hand = hand.clamp_rad(raw)
             hand_clip = float(np.rad2deg(np.nanmax(np.abs(raw - self.last_hand))))
         if arm_t is not None and self.last_arm is not None:
             raw_pos = np.asarray(arm_t[0], dtype=np.float64)
-            target = np.clip(raw_pos, self.ws_lo, self.ws_hi)
-            pos, quat = step_pose(*self.last_arm, target, quat_normalize(arm_t[1]), self.arm_step_m, self.arm_step_rad)
-            if self.mode == "live":  # no wind-up: stay within max_lead of where the arm actually is
-                lead = pos - self.arm[0]
-                dist = float(np.linalg.norm(lead))
-                if dist > self.arm_max_lead:
-                    pos = self.arm[0] + lead * (self.arm_max_lead / dist)
-            self.last_arm = (pos, quat)
+            pos = np.clip(raw_pos, self.ws_lo, self.ws_hi)
+            self.last_arm = (pos, quat_normalize(arm_t[1]))
             arm_clip = float(np.linalg.norm(raw_pos - pos) * 1e3)
 
+        if self.status in ("running", "preview"):
+            self.publish_debug(arm_t)
+        self.publish_metrics(latency_ms, loop_hz, hand_clip, arm_clip, info)
         stamp = self.get_clock().now().to_msg()
         hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand)
+        arm_msg = None if self.last_arm is None else pose_msg(stamp, contract.ARM_FRAME, *self.last_arm)
         self.action_hand_pub.publish(hand_msg)
-        if self.mode == "live":
-            self.hand_cmd_pub.publish(hand_msg)
-        if self.last_arm is not None:
-            arm_msg = pose_msg(stamp, contract.ARM_FRAME, *self.last_arm)
+        if arm_msg is not None:
             self.action_arm_pub.publish(arm_msg)
-            if self.mode == "live":
-                self.arm_cmd_pub.publish(arm_msg)
+        if self.status == "preview":
+            return                                       # nothing goes to the robot
+        self.hand_cmd_pub.publish(hand_msg)
+        if arm_msg is not None:
+            self.arm_cmd_pub.publish(arm_msg)
 
         if self.status == "homing":
             done_hand = np.max(np.abs(self.hand_q - hand.NEUTRAL_RAD)) < np.deg2rad(2)
             done_arm = arm_t is None or np.linalg.norm(self.arm[0] - arm_t[0]) < 0.005
-            if self.mode == "preview" or (done_hand and done_arm):
-                self.status, self.message = "idle", "home: reached" if self.mode == "live" else "home: preview only"
+            if done_hand and done_arm:
+                self.status, self.message = "idle", "home: reached"
+                self.get_logger().info(self.message)
                 self.publish_state()
 
+    def publish_metrics(self, latency_ms, loop_hz, hand_clip, arm_clip, info):
         ages = {"hand": self.age(self.t_hand), "arm": self.age(self.t_arm),
-                **{cam: self.age(f.t) for cam, f in self.cams.items()},
                 **({"objects": self.age(self.t_objects)} if self.needs_objects else {})}
         metrics = {"t": self.now(), "status": self.status, "latency_ms": latency_ms, "loop_hz": loop_hz,
                    "obs_age_ms": {k: None if v is None else v * 1e3 for k, v in ages.items()},
@@ -275,10 +241,32 @@ class PolicyNode(Node):
         self.metrics_pub.publish(String(data=json.dumps(metrics)))
 
     def publish_state(self):
-        state = {"status": self.status, "mode": self.mode, "message": self.message, "steps": self.steps,
+        state = {"status": self.status, "message": self.message, "steps": self.steps,
                  "plugin": self.conf["policy"]["plugin"], "uses_arm": self.uses_arm,
                  "home_configured": self.home is not None}
         self.state_pub.publish(String(data=json.dumps(state)))
+
+
+    def publish_debug(self, arm_t):
+        """One JSON object per tick on POLICY_DEBUG: the policy's own debug dict (PointTrackPolicy: keypoints_now,
+        chunk, target, arm_pos/arm_quat before the clip, wrist_deg, tip_err_mm, infer_ms, n_obj_valid) + what this
+        node sends: cmd_pos/cmd_quat (after the workspace clip), clipped, step_mm/step_deg from the measured flange,
+        hand_q_cmd, obj_age_s."""
+        d = {"t": time.time(), "status": self.status}
+        for k, v in (getattr(self.policy, "debug", None) or {}).items():
+            d[k] = np.round(np.asarray(v, dtype=np.float64), 5).tolist() if np.ndim(v) else float(v)
+        if arm_t is not None and self.last_arm is not None:
+            pos, quat = self.last_arm
+            d["cmd_pos"], d["cmd_quat"] = np.round(pos, 5).tolist(), np.round(quat, 5).tolist()
+            d["clipped"] = bool(np.any(np.abs(pos - np.asarray(arm_t[0], dtype=np.float64)) > 1e-9))
+            R = quat_to_matrix(self.arm[1]).T @ quat_to_matrix(quat)
+            d["step_mm"] = float(1e3 * np.linalg.norm(pos - self.arm[0]))
+            d["step_deg"] = float(np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1))))
+        if self.last_hand is not None:
+            d["hand_q_cmd"] = np.round(self.last_hand, 4).tolist()
+        if self.t_objects is not None:
+            d["obj_age_s"] = float(self.age(self.t_objects))
+        self.debug_pub.publish(String(data=json.dumps(d)))
 
 
 def main():

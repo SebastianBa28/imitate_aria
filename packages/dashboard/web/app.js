@@ -1,5 +1,5 @@
 // Station dashboard. Talks to deploy.station.server:
-//   GET /api/config, POST /api/command, POST /api/process, WS /ws (JSON snapshot/tick + binary JPEG: 1 byte channel, then the image)
+//   GET /api/config, POST /api/command, WS /ws (JSON snapshot/tick + binary JPEG: 1 byte channel, then the image)
 //   Channels ("<camera>.color" / "<camera>.depth") come from config.camera.channels; the byte is the index.
 import { TimeChart, cssColor, fmt } from "./chart.js";
 import { SkeletonView, boxLines, chainFrames, dist, gridLines, pos, prepareChain, zAxis } from "./skeleton.js";
@@ -14,6 +14,7 @@ const METRIC_NAMES = {
   loop_hz: ["Loop rate", "Hz", 4],
   "obs_age_ms.hand": ["Hand obs. age", "ms", 20],
   "obs_age_ms.arm": ["Arm obs. age", "ms", 20],
+  "obs_age_ms.objects": ["Object points age", "ms", 20],
   hand_clip_deg: ["Hand clipped", "deg", 2],
   arm_clip_mm: ["Arm clipped", "mm", 2],
 };
@@ -34,14 +35,8 @@ const state = {
   cam: { view: "color", which: "both", frames: {}, urls: {} },
   charts: { metrics: new Map() },
   events: [],
-  procs: [],                 // supervisor status rows (see deploy/station/supervisor.py)
-  logs: new Map(),           // process name -> [[id, t, text], ...]
-  logSel: null,
-  logDirty: true,
-  procPending: new Set(),    // process names (or "all") with a request in flight
   robot: null,               // skeleton views, chains and derived-series cursors (buildRobot)
 };
-const LOG_KEEP = 500;
 
 const serverNow = () => Date.now() / 1000 + state.clockOffset;
 
@@ -100,9 +95,8 @@ function setupControls() {
   document.querySelectorAll("[data-policy]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const cmd = btn.dataset.policy;
-      if (cmd === "live" && !confirm("Switch to LIVE?\n\nOn the next start, the policy's actions are sent to the robot and it moves.")) return;
-      if ((cmd === "start" || cmd === "home") && state.policy.mode === "live" &&
-          !confirm(`${cmd === "start" ? "Start the policy" : "Move to home"} in LIVE mode? The robot will move.`)) return;
+      if (cmd === "start" && !confirm("Start the policy?\n\nIts actions are sent to the hand and arm: the robot moves.")) return;
+      if (cmd === "home" && !confirm("Move the arm and hand to home? The robot will move.")) return;
       send("policy", cmd);
     });
   });
@@ -151,7 +145,7 @@ function setupControls() {
 }
 
 // --- policy panel ---------------------------------------------------------------------------
-const POLICY_TONE = { idle: "muted", running: "good", homing: "warning", fault: "critical" };
+const POLICY_TONE = { idle: "muted", preview: "good", running: "warning", homing: "warning", fault: "critical" };
 
 function renderTracker() {
   const t = state.tracker || {};
@@ -178,17 +172,14 @@ function renderPolicy() {
   const pill = $("policy-pill");
   pill.dataset.tone = known ? POLICY_TONE[status] || "muted" : "muted";
   pill.querySelector(".label").textContent = p.status ? `Policy: ${status}` : "Policy: no state yet";
-  const mode = $("mode-pill");
-  mode.dataset.mode = p.mode || "unknown";
-  mode.textContent = p.mode === "live" ? "LIVE" : p.mode === "preview" ? "Preview (robot does not move)" : "Mode: –";
-  $("live-banner").hidden = p.mode !== "live";
+  $("live-banner").hidden = status !== "running";
 
   const st = $("p-status");
   st.replaceChildren();
   const badge = document.createElement("span");
   badge.className = "status";
   badge.dataset.s = status;
-  badge.textContent = p.mode ? `${status} · ${p.mode}` : status;
+  badge.textContent = status === "preview" ? "preview (robot does not move)" : status;
   st.appendChild(badge);
   $("p-steps").textContent = p.steps ?? "–";
   $("p-plugin").textContent = p.plugin || state.config?.policy.plugin || "–";
@@ -201,186 +192,15 @@ function renderPolicy() {
   const refused = !!p.message && p.message.includes(": ") && !p.message.endsWith(": ok") && !p.message.startsWith("home:");
   msg.dataset.level = status === "fault" ? "error" : refused ? "warn" : "info";
 
-  const idle = status === "idle", fault = status === "fault";
-  const moving = status === "running" || status === "homing";
-  const enable = { start: idle || fault, home: idle || fault, stop: moving, reset: known, preview: idle, live: idle };
+  const idle = status === "idle" || status === "fault";   // policy_node starts from idle or fault only (stop a preview first)
+  const active = status === "running" || status === "homing" || status === "preview";
+  const enable = { preview: idle, start: idle, home: idle, stop: active, reset: known };
   document.querySelectorAll("[data-policy]").forEach((b) => {
     const cmd = b.dataset.policy;
     b.disabled = !known || !enable[cmd];
-    if (cmd === "preview" || cmd === "live") b.setAttribute("aria-pressed", String(p.mode === cmd));
+    if (cmd === "preview" || cmd === "start") b.setAttribute("aria-pressed", String(status === (cmd === "start" ? "running" : cmd)));
   });
-  $("mode-hint").textContent = fault ? "Fault: press Reset before changing mode." :
-    moving ? "Stop the policy to change mode." : "Mode only changes while the policy is idle.";
   document.querySelectorAll("[data-hand]").forEach((b) => { b.disabled = !state.connected; });
-}
-
-// --- processes ------------------------------------------------------------------------------
-const POLICY_ACTIVE = ["running", "homing"];
-
-async function sendProcess(name, action) {
-  const out = $("proc-result");
-  const touchesPolicy = name === "policy" || name === "all";
-  if (action !== "start" && touchesPolicy && POLICY_ACTIVE.includes(state.policy.status) &&
-      !confirm(`The policy is ${state.policy.status}. Stopping policy_node ends it abruptly. Continue?`)) return;
-  state.procPending.add(name);
-  out.dataset.ok = "true";
-  out.textContent = `${action} ${name}…`;
-  const post = async (confirmed) => {
-    const res = await fetch("/api/process", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, action, confirmed }),
-    });
-    return res.json().catch(() => ({ ok: false, message: `HTTP ${res.status}` }));
-  };
-  try {
-    // the server decides what needs confirming (real hardware that moves) and answers 409 + the warning
-    let body = await post(false);
-    if (body.confirm) {
-      if (!confirm(`${action[0].toUpperCase() + action.slice(1)} ${name} on the real robot?\n\n${body.confirm}`)) {
-        out.dataset.ok = "true";
-        out.textContent = `${action} ${name}: cancelled`;
-        return;
-      }
-      body = await post(true);
-    }
-    out.dataset.ok = String(!!body.ok);
-    out.textContent = body.message;
-  } catch (e) {
-    out.dataset.ok = "false";
-    out.textContent = `${action} ${name}: station unreachable (${e.message})`;
-  } finally {
-    state.procPending.delete(name);
-  }
-}
-
-function selectLog(name) {
-  state.logSel = name;
-  state.logDirty = true;
-  for (const [n, el] of Object.entries(state.procEls)) el.row.setAttribute("aria-selected", String(n === name));
-}
-
-function buildProcesses() {
-  const pc = state.config.processes;
-  $("proc-profile").textContent = `(${pc.profile} profile, ROS domain ${pc.domain})`;
-  $("proc-card").dataset.profile = pc.profile;
-  $("proc-refusal").hidden = !pc.refusal;
-  $("proc-refusal").textContent = pc.refusal || "";
-  state.procEls = {};
-  const rows = pc.components.map((c) => {
-    const row = document.createElement("tr");
-    const name = document.createElement("td");
-    name.innerHTML = `<span class="pname"></span><span class="plabel"></span>`;
-    name.querySelector(".pname").textContent = c.title;
-    name.querySelector(".plabel").textContent = c.label;
-    const st = document.createElement("td");
-    const badge = document.createElement("span");
-    badge.className = "status";
-    st.appendChild(badge);
-    const detail = document.createElement("td");
-    detail.className = "detail";
-    const act = document.createElement("td");
-    const box = document.createElement("div");
-    box.className = "actions";
-    const buttons = {};
-    for (const a of c.managed === false ? [] : ["start", "stop", "restart"]) {
-      const b = document.createElement("button");
-      b.className = "small";
-      b.textContent = a[0].toUpperCase() + a.slice(1);
-      b.addEventListener("click", (e) => { e.stopPropagation(); sendProcess(c.name, a); });
-      box.appendChild(b);
-      buttons[a] = b;
-    }
-    if (c.managed === false) {
-      box.innerHTML = `<span class="muted">runs on its own machine</span>`;
-    }
-    act.appendChild(box);
-    row.append(name, st, detail, act);
-    row.addEventListener("click", () => selectLog(c.name));
-    state.procEls[c.name] = { row, badge, detail, buttons, comp: c };
-    return row;
-  });
-  $("proc-body").replaceChildren(...rows);
-  $("proc-start-all").addEventListener("click", () => sendProcess("all", "start"));
-  $("proc-stop-all").addEventListener("click", () => sendProcess("all", "stop"));
-  const first = pc.components.find((c) => c.managed !== false) || pc.components[0];
-  if (first) selectLog(first.name);
-}
-
-function duration(s) {
-  if (s < 60) return `${Math.floor(s)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.floor(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`;
-}
-const clock = (t) => new Date((t - state.clockOffset) * 1000).toLocaleTimeString([], { hour12: false });
-
-function procView(p, c) {
-  if (!state.connected || !p) return { s: "unknown", label: "unknown", detail: "" };
-  if (p.managed === false) {
-    return p.external ? { s: "running", label: "live", detail: `${p.topic} is live` }
-      : { s: "missing", label: "no data", detail: `nothing on ${p.topic}: start ${c ? c.label : "it"}` };
-  }
-  if (c && c.missing && c.missing.length && p.state !== "running" && !p.external) {
-    return { s: "fault", label: "unavailable", detail: `needs ${c.missing.join(", ")}: use the hw env` };
-  }
-  if (p.state === "running") return { s: "running", label: "running", detail: `pid ${p.pid} · up ${duration(p.uptime_s)}` };
-  if (p.state === "stopping") return { s: "stopping", label: "stopping…", detail: `pid ${p.pid}` };
-  if (p.external) return { s: "external", label: "external", detail: `${p.topic} is live` };
-  if (p.state === "exited") {
-    return { s: p.returncode ? "fault" : "idle", label: p.returncode ? `crashed (code ${p.returncode})` : "exited (code 0)",
-             detail: p.ended_at ? `at ${clock(p.ended_at)}` : "" };
-  }
-  return { s: "stopped", label: "stopped", detail: p.ended_at ? `since ${clock(p.ended_at)}` : "" };
-}
-
-function renderProcesses() {
-  if (!state.procEls) return;
-  const refused = !!state.config.processes.refusal;
-  const byName = Object.fromEntries(state.procs.map((p) => [p.name, p]));
-  const allBusy = state.procPending.has("all");
-  let canStart = false, canStop = false;
-  for (const [name, el] of Object.entries(state.procEls)) {
-    const p = byName[name];
-    const v = procView(p, el.comp);
-    el.badge.dataset.s = v.s;
-    el.badge.textContent = v.label;
-    el.detail.textContent = v.detail;
-    if (el.comp.managed === false) continue;
-    const missing = !!(el.comp.missing && el.comp.missing.length);
-    const busy = allBusy || state.procPending.has(name) || !state.connected || !p;
-    const running = p && p.state === "running";
-    const startable = p && !running && p.state !== "stopping" && !p.external && !refused && !missing;
-    el.buttons.start.disabled = busy || !startable;
-    el.buttons.stop.disabled = busy || !running;
-    el.buttons.restart.disabled = busy || !running || refused;
-    canStart ||= !!startable;
-    canStop ||= !!running;
-  }
-  $("proc-start-all").disabled = allBusy || !state.connected || !canStart;
-  $("proc-stop-all").disabled = allBusy || !state.connected || !canStop;
-  renderLog();
-}
-
-function addLogs(batch) {
-  for (const [name, lines] of Object.entries(batch || {})) {
-    let l = state.logs.get(name);
-    if (!l) { l = []; state.logs.set(name, l); }
-    l.push(...lines);
-    if (l.length > LOG_KEEP) l.splice(0, l.length - LOG_KEEP);
-    if (name === state.logSel) state.logDirty = true;
-  }
-}
-
-function renderLog() {
-  if (!state.logDirty) return;
-  state.logDirty = false;
-  const pre = $("proc-log");
-  const c = state.config.processes.components.find((x) => x.name === state.logSel);
-  $("proc-log-h").textContent = c ? `Log: ${c.title}` : "Log";
-  const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
-  const lines = state.logs.get(state.logSel) || [];
-  pre.textContent = lines.length ? lines.map(([, t, text]) => `${clock(t)}  ${text}`).join("\n")
-    : "No output yet. Only processes started from this dashboard have a log here.";
-  if (atBottom) pre.scrollTop = pre.scrollHeight;   // follow, unless scrolled up to read
 }
 
 // --- connection -----------------------------------------------------------------------------
@@ -621,7 +441,7 @@ function drawArm() {
   const r = state.robot;
   const q = latest("arm.q"), m = latest("arm.pos"), c = latest("arm.cmd"), p = latest("policy.arm");
   const now = serverNow();
-  const previewOn = state.policy.mode === "preview" && p && now - p.t < PREVIEW_MAX_AGE_S;
+  const previewOn = ["preview", "running"].includes(state.policy.status) && p && now - p.t < PREVIEW_MAX_AGE_S;
   const key = [q?.t, m?.t, c?.t, previewOn && p.t, state.connected, Math.floor(now)].join();
   if (!r.arm.needs(key)) return;
 
@@ -673,7 +493,7 @@ function drawHand() {
   const r = state.robot;
   const a = latest("hand.q"), c = latest("hand.cmd"), p = latest("policy.hand");
   const now = serverNow();
-  const previewOn = state.policy.mode === "preview" && p && now - p.t < PREVIEW_MAX_AGE_S;
+  const previewOn = ["preview", "running"].includes(state.policy.status) && p && now - p.t < PREVIEW_MAX_AGE_S;
   const key = [a?.t, c?.t, previewOn && p.t, state.connected, Math.floor(now)].join();
   if (!r.hand.needs(key)) return;
 
@@ -798,10 +618,6 @@ function connect() {
       updateDerived();
       state.connected = true;
       state.lastTick = Date.now();
-      state.procs = m.processes || [];
-      state.logs.clear();
-      addLogs(m.logs);
-      state.logDirty = true;
       syncMetricCharts();
       return;
     }
@@ -815,8 +631,6 @@ function connect() {
     state.health = m.health;
     state.policy = m.policy || {};
     state.tracker = m.tracker || {};
-    state.procs = m.processes || [];
-    addLogs(m.logs);
     if (m.events.length) {
       state.events.push(...m.events);
       if (state.events.length > 500) state.events.splice(0, state.events.length - 500);
@@ -841,7 +655,6 @@ function frame(ts) {
     if (ts - lastDom > 66) {  // ~15 Hz for DOM-heavy panels
       lastDom = ts;
       renderConn();
-      renderProcesses();
       renderPolicy();
       renderTracker();
       renderHealth();
@@ -871,16 +684,21 @@ async function main() {
   const [near, far] = c.camera.depth_range_mm;
   document.querySelectorAll(".depth-near").forEach((el) => { el.textContent = `${(near / 1000).toFixed(2)} m`; });
   document.querySelectorAll(".depth-far").forEach((el) => { el.textContent = `${(far / 1000).toFixed(1)} m`; });
-  // camera channels and names from /api/config (contract.CAMERAS, station.yaml cameras.label)
+  // camera channels and names from /api/config (station.yaml cameras.use + cameras.label)
   CHANNELS = c.camera.channels;
   for (const ch of CHANNELS) state.cam.frames[ch] = [];
+  // cameras not in use (station.yaml cameras.use) lose their tiles; one camera needs no camera picker
+  document.querySelectorAll("figure[data-src], [data-cam-which]").forEach((el) => {
+    const cam = el.dataset.src || el.dataset.camWhich;
+    if (cam !== "both" && !c.camera.names.includes(cam)) el.hidden = true;
+  });
+  if (c.camera.names.length < 2) $("cam-which").hidden = true;
   for (const cam of c.camera.names) {
     const name = c.camera.labels[cam] || cam;
     document.querySelectorAll(`.cam-label-${cam}`).forEach((el) => { el.textContent = name; });
     $(`${camId(cam + ".color")}`).alt = `${name} colour`;
     $(`${camId(cam + ".depth")}`).alt = `${name} depth`;
   }
-  buildProcesses();
   buildRobot();
   connect();
   requestAnimationFrame(frame);
