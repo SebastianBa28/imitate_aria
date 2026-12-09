@@ -17,6 +17,7 @@ ARM_FRAME = "world"
 # arm joints (sensor_msgs/JointState, rad), published by the controller's joint_state_broadcaster (~30 Hz).
 # Match by name: /paco/franka/joint_states has the same values in another order.
 ARM_JOINT_STATE = "/paco/joint_states"
+ARM_ROBOT_STATE = "/paco/franka_robot_state_broadcaster/robot_state"   # franka_msgs/FrankaState: robot_mode, errors
 ARM_JOINT_NAMES = tuple(f"right_joint{i}" for i in range(1, 8))
 
 # cameras: two Luxonis OAK-D Pro (deploy/nodes/oak_node.py). Same names as the in-scene recorder and its

@@ -15,7 +15,15 @@ from std_srvs.srv import SetBool
 from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, points_from_msg, pose_from_msg, stamp_to_sec
 from kinematics import contract, hand
 
+try:   # built from packages/deploy/ros_msgs by `pixi run build-msgs`; without it the GUI shows no arm mode
+    from franka_msgs.msg import FrankaState
+except ImportError:
+    FrankaState = None
+
 POLICY_COMMANDS = ("start", "preview", "stop", "reset", "home")
+# FrankaState.robot_mode
+ROBOT_MODES = {0: "other", 1: "idle", 2: "move", 3: "guiding", 4: "reflex", 5: "user stopped",
+               6: "error recovery"}
 # tracker_node's per-tick metrics that are worth a chart (the rest are tick counters and epoch timestamps:
 # tick, t_start, t_end, t_frame.<cam>). Keys after flattening one level ("compute.oak_1", "valid.rubiks cube").
 TRACKER_CHART_KEYS = ("compute.", "valid.", "lag", "dropped", "published", "two_view", "disagree")
@@ -57,6 +65,7 @@ class StationBridge(Node):
 
         self.policy_state = {}
         self.tracker_state = {}
+        self.robot_state = None   # latest arm controller state: {"t", "mode", "errors", "last_errors"}
         self.objects = None   # latest OBJECT_POINTS: (t received, stamp s, xyz (N, 3) base frame NaN = lost, obj_id (N,))
         self.channels = [f"{cam}.{kind}" for cam in self.cameras for kind in ("color", "depth")]
         self.camera = {ch: None for ch in self.channels}   # channel -> (msg, seq)
@@ -75,6 +84,10 @@ class StationBridge(Node):
         self.create_subscription(String, contract.TRACKER_METRICS, self.on_tracker_metrics, 10)
         self.create_subscription(String, contract.TRACKER_STATE, self.on_tracker_state, LATCHED_QOS)
         self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
+        if FrankaState is not None:
+            self.create_subscription(FrankaState, contract.ARM_ROBOT_STATE, self.on_robot_state, 10)
+        else:
+            events.add("warn", "station", "franka_msgs not built (pixi run build-msgs): no arm robot mode")
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
         for cam in self.cameras:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
@@ -180,6 +193,22 @@ class StationBridge(Node):
             self.events.add(level, "policy", state["message"])
         elif old and state.get("status") != old.get("status"):
             self.events.add("info", "policy", str(state.get("status")))
+
+    def on_robot_state(self, msg):
+        t = time.time()
+        self.health.tick(contract.ARM_ROBOT_STATE, t)
+        errs = lambda e: [k for k in e.get_fields_and_field_types() if getattr(e, k)]  # noqa: E731
+        state = {"t": t, "mode": ROBOT_MODES.get(msg.robot_mode, f"mode {msg.robot_mode}"),
+                 "errors": errs(msg.current_errors), "last_errors": errs(msg.last_motion_errors)}
+        old = self.robot_state
+        with self._lock:
+            self.robot_state = state
+        if old is None or (old["mode"], old["errors"]) != (state["mode"], state["errors"]):
+            bad = state["mode"] in ("reflex", "user stopped", "error recovery") or state["errors"]
+            text = f"arm {state['mode']}" + (f": {', '.join(state['errors'])}" if state["errors"] else "")
+            if state["mode"] == "reflex" and state["last_errors"]:
+                text += f" (last motion error: {', '.join(state['last_errors'])})"
+            self.events.add("warn" if bad else "info", "arm", text)
 
     def on_objects(self, msg):
         t = time.time()

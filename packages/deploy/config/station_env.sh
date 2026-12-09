@@ -10,3 +10,10 @@ else  # macOS
 fi
 export ROBOT_NET_IP="${ROBOT_NET_IP:-127.0.0.1}"
 unset _net
+
+# message packages built from ros_msgs/ (`pixi run build-msgs`: franka_msgs for the arm's robot mode)
+_msgs="${PIXI_PROJECT_ROOT:-.}/ros_msgs/install/local_setup.sh"
+if [ -f "$_msgs" ]; then
+    . "$_msgs"
+fi
+unset _msgs

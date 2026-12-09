@@ -30,6 +30,11 @@ websockets = "*"
 pyside6 = "*"                   # native station GUI (deploy/station/app.py)
 pyqtgraph = "*"
 pyopengl = "*"
+# build ros_msgs/ (franka_msgs: the arm controller's robot mode for the GUI): `pixi run -e station build-msgs`
+colcon-common-extensions = "*"
+c-compiler = "*"
+cxx-compiler = "*"
+ninja = "*"
 
 [pypi-dependencies]
 imitate-kinematics = { path = "../kinematics", editable = true }
@@ -68,5 +73,8 @@ hw = { features = ["hw"], solve-group = "main" }
 station = { features = ["hw", "vision"], solve-group = "station" }   # own solve group: torch stays out of default/hw
 
 [tasks]
+# message packages the robot side needs but RoboStack doesn't ship (ros_msgs/*), installed to ros_msgs/install and
+# sourced on activation by config/station_env.sh; rerun after changing a .msg
+build-msgs = { cmd = "colcon build --base-paths ros_msgs --build-base ros_msgs/build --install-base ros_msgs/install --cmake-args -DBUILD_TESTING=OFF -DPython3_EXECUTABLE=$CONDA_PREFIX/bin/python -G Ninja && rm -rf log", cwd = "." }
 # ROS domain 7 = the Franka controller's (multipanda_ros2 on the NUC)
 real = { cmd = "ros2 launch launch/robot.launch.py", env = { ROS_DOMAIN_ID = "7" } }

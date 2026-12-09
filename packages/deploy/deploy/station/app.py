@@ -115,9 +115,10 @@ class MainWindow(QMainWindow):
         brand.addWidget(sub)
         hl.addLayout(brand)
         self.pill_conn, self.pill_policy = theme.pill("Connected"), theme.pill("Policy: –")
+        self.pill_arm = theme.pill("Arm: no state")   # the Franka's robot mode (franka_msgs/FrankaState)
         pills = QHBoxLayout()
         pills.setSpacing(8)
-        for p in (self.pill_conn, self.pill_policy):
+        for p in (self.pill_conn, self.pill_policy, self.pill_arm):
             pills.addWidget(p, 0, Qt.AlignVCenter)
         hl.addLayout(pills)
         hl.addStretch(1)
@@ -206,6 +207,23 @@ class MainWindow(QMainWindow):
                 if c == col:
                     d.setFixedWidth(w)
 
+    # robot mode light: green = move (the controller is running), red = reflex or an active error, amber = stopped
+    # or recovering, blue = hand guiding, grey = idle / unknown / no data
+    ARM_MODE_COLOR = {"move": theme.GOOD, "reflex": theme.CRITICAL, "user stopped": theme.WARNING,
+                      "error recovery": theme.WARNING, "guiding": theme.S1, "idle": theme.MUTED, "other": theme.MUTED}
+
+    def update_arm_pill(self, now):
+        st = self.ctx.bridge.robot_state
+        if st is None or now - st["t"] > 2.0:
+            self.pill_arm.set("Arm: no state" if st is None else "Arm: state stale", theme.MUTED)
+            self.pill_arm.setToolTip(f"No {contract.ARM_ROBOT_STATE} in the last 2 s: is the Franka controller running?")
+            return
+        color = theme.CRITICAL if st["errors"] else self.ARM_MODE_COLOR.get(st["mode"], theme.MUTED)
+        self.pill_arm.set(f"Arm: {st['mode']}" + (f" · {st['errors'][0]}" if st["errors"] else ""), color)
+        self.pill_arm.setToolTip(f"Franka robot mode: {st['mode']}\n"
+                                 f"current errors: {', '.join(st['errors']) or 'none'}\n"
+                                 f"last motion errors: {', '.join(st['last_errors']) or 'none'}")
+
     def estop(self):
         self.ctx.run_command("all", "estop")
 
@@ -213,6 +231,7 @@ class MainWindow(QMainWindow):
         now = self.ctx.now()
         status = self.ctx.policy_status()
         self.pill_policy.set(f"Policy: {status or 'no node'}", theme.STATUS_COLOR.get(status or "", theme.MUTED))
+        self.update_arm_pill(now)
         t_last = max((m._times[-1] for m in self.ctx.health.monitors.values() if m._times), default=None)
         live = t_last is not None and now - t_last < 2.0
         self.pill_conn.set("Connected" if live else "No data", theme.GOOD if live else theme.MUTED)

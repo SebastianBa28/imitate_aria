@@ -40,6 +40,12 @@ builds).
 
 - **Use `pixi run --as-is -e <env> ...`**: pixi re-validates the editable packages on every run and can stall
   (network). Run `pixi install -e <env>` only after changing `pixi.toml`, and commit `pixi.lock` with it.
+- `franka_msgs` (the arm controller's `FrankaState`: robot mode + errors) isn't in RoboStack: a messages-only copy is in
+  `packages/deploy/ros_msgs/franka_msgs` (multipanda's layout, from `~/rwr_system/third_party/franka_msgs`; decoding
+  checked against the live arm: `o_t_ee` = `/right/arm/end_effector_pose`). Build once per env with
+  `pixi run --as-is -e station build-msgs` (colcon → `ros_msgs/install`, sourced by `config/station_env.sh`).
+  The GUI header's "Arm: <mode>" light reads it (green move, red reflex/errors, amber user stopped/recovery,
+  blue guiding, grey idle/no data; tooltip = current + last motion errors; mode changes go to Events).
 - `fastapi-core` (not `fastapi`, which adds the CLI and OpenTelemetry) is pinned `<0.165.1`: 0.165.2 imports
   `opentelemetry.logs`, which is broken in conda-forge's opentelemetry-api 1.45.x (Dec 2026).
 - **`pixi install -e station` can fail building `imitate-deploy`** (`ModuleNotFoundError: filelock` / `httpcore2`

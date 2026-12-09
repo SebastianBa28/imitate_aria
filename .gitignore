@@ -56,3 +56,8 @@ packages/deploy/config/orca/calibration*.yaml
 
 # robot meshes for the dashboard (3 MB; converted with tools/convert_robot_meshes.py on the tele-op branch)
 !packages/deploy/assets/robot/meshes.bin
+
+# colcon output for packages/deploy/ros_msgs (pixi run build-msgs)
+packages/deploy/ros_msgs/build/
+packages/deploy/ros_msgs/install/
+packages/deploy/log/
