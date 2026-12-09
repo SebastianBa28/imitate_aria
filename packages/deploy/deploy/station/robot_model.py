@@ -184,20 +184,24 @@ def load_stl(path, scale=1.0):
     return tri.reshape(-1, 3), np.repeat(nrm, 3, axis=0).astype(np.float32), np.arange(3 * n, dtype=np.int32).reshape(-1, 3)
 
 
-def load_bracket(conf):
-    """(positions, normals, faces, T_flange_bracket (4, 4)) for station.yaml arm.bracket (the mount between the flange
-    and the ORCA, drawn in the Robot 3D view), or None without one. mesh: a binary STL in `mesh_scale` units (mm: 0.001)."""
-    bc = (conf.get("arm") or {}).get("bracket")
-    if not bc:
-        return None
+def load_parts(conf):
+    """Mount hardware drawn in the Robot 3D view (station.yaml arm.parts): [(name, parent, positions, normals, faces,
+    T_parent_part (4, 4)), ...]. parent: "flange" (right_link8) or "mount" (the ORCA mount face, arm.T_flange_mount).
+    Each mesh is a binary STL in `mesh_scale` units (mm: 0.001)."""
     from deploy import config as cfg
     from kinematics.urdf import rpy_matrix
-    p, nrm, f = load_stl(cfg.resolve(bc["mesh"]), float(bc.get("mesh_scale", 0.001)))
-    v = np.asarray(bc["T_flange_bracket"], dtype=np.float64)
-    T = np.eye(4)
-    T[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
-    T[:3, 3] = v[:3]
-    return p, nrm, f, T
+    out = []
+    for part in (conf.get("arm") or {}).get("parts") or []:
+        p, nrm, f = load_stl(cfg.resolve(part["mesh"]), float(part.get("mesh_scale", 0.001)))
+        v = np.asarray(part.get("T", [0, 0, 0, 0, 0, 0]), dtype=np.float64)
+        T = np.eye(4)
+        T[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
+        T[:3, 3] = v[:3]
+        parent = part.get("parent", "flange")
+        if parent not in ("flange", "mount"):
+            raise ValueError(f"arm.parts {part.get('name')}: parent must be flange or mount, not {parent!r}")
+        out.append((part.get("name", Path(part["mesh"]).stem), parent, p, nrm, f, T))
+    return out
 
 
 def for_context(ctx):

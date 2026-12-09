@@ -282,19 +282,20 @@ class Robot3DDock(StationCard):
                 self.meshes[name] = item
         except FileNotFoundError as e:
             ctx.events.add("warn", "station", f"robot meshes not found, drawing a skeleton: {e}")
-        # the bracket between flange and ORCA (station.yaml arm.bracket), light grey, fixed to the flange
-        self.bracket, self.T_flange_bracket = None, None
+        # mount hardware between flange and ORCA (station.yaml arm.parts: bracket, adapter), light grey
+        from kinematics.hand_points import mount_matrix
+        self.T_flange_mount = mount_matrix(ctx.conf["arm"]["T_flange_mount"])
+        self.parts = []                        # [(item, parent, T_parent_part)]
         try:
-            b = robot_model.load_bracket(ctx.conf)
-            if b is not None:
-                p, n, f, self.T_flange_bracket = b
+            for name, parent, p, n, f, T in robot_model.load_parts(ctx.conf):
                 md = gl.MeshData(vertexes=p, faces=f, vertexColors=np.tile([[0.86, 0.86, 0.84, 1.0]], (len(p), 1)))
                 md._vertexNormals = n          # face normals per vertex (load_stl): flat, sharp CAD edges
-                self.bracket = gl.GLMeshItem(meshdata=md, smooth=True, shader=LAMBERT, glOptions="opaque")
-                self.bracket.setVisible(False)
-                v.addItem(self.bracket)
+                item = gl.GLMeshItem(meshdata=md, smooth=True, shader=LAMBERT, glOptions="opaque")
+                item.setVisible(False)
+                v.addItem(item)
+                self.parts.append((item, parent, T))
         except Exception as e:  # noqa: BLE001
-            ctx.events.add("warn", "station", f"bracket mesh not loaded: {e}")
+            ctx.events.add("warn", "station", f"mount part meshes not loaded: {e}")
         self.skeleton = line(color=(*MEASURED[:3], 0.85), width=5, mode="line_strip")
         v.addItem(self.skeleton)
 
@@ -356,9 +357,10 @@ class Robot3DDock(StationCard):
                 item.setVisible(T is not None)
                 if T is not None:
                     item.setTransform(qmatrix(T))
-            if self.bracket is not None:
-                self.bracket.setVisible(True)
-                self.bracket.setTransform(qmatrix(T_flange @ self.T_flange_bracket))
+            for item, parent, T in self.parts:
+                base = T_flange if parent == "flange" else T_flange @ self.T_flange_mount
+                item.setVisible(True)
+                item.setTransform(qmatrix(base @ T))
             if not self.meshes:
                 pts = [links[k][:3, 3] for k in [f"right_link{i}" for i in range(9)] if k in links]
                 pts.append(hand_links["palm"][:3, 3] if "palm" in hand_links else ee)
@@ -367,8 +369,8 @@ class Robot3DDock(StationCard):
         else:
             for item in self.meshes.values():
                 item.setVisible(False)
-            if self.bracket is not None:
-                self.bracket.setVisible(False)
+            for item, _, _ in self.parts:
+                item.setVisible(False)
             self.skeleton.setVisible(False)
             if finite(m):
                 ee = m   # no joint angles: the end effector alone

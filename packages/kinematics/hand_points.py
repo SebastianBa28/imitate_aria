@@ -44,15 +44,20 @@ def orca_mount_to_palm(model=None, wrist=0.0):
     return np.linalg.inv(T_root_mount) @ model.transform("hand_root", "palm", q)
 
 
-def flange_to_palm(T_flange_mount, wrist=0.0, model=None):
-    """T_flange_palm (4x4) from station.yaml arm.T_flange_mount = [x, y, z, roll, pitch, yaw] (m, deg)."""
+def mount_matrix(T_flange_mount):
+    """T_flange_mount (4x4) from station.yaml arm.T_flange_mount = [x, y, z, roll, pitch, yaw] (m, deg, URDF rpy)."""
     v = np.asarray(T_flange_mount, dtype=np.float64)
     if v.shape != (6,):
         raise ValueError(f"T_flange_mount must be [x, y, z, roll, pitch, yaw], got {T_flange_mount!r}")
     T = np.eye(4)
     T[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
     T[:3, 3] = v[:3]
-    return T @ orca_mount_to_palm(model, wrist)
+    return T
+
+
+def flange_to_palm(T_flange_mount, wrist=0.0, model=None):
+    """T_flange_palm (4x4) from station.yaml arm.T_flange_mount = [x, y, z, roll, pitch, yaw] (m, deg)."""
+    return mount_matrix(T_flange_mount) @ orca_mount_to_palm(model, wrist)
 
 
 def orca_keypoints(q, model=None):
