@@ -55,6 +55,12 @@ class PolicyCore:
             self.mean = torch.as_tensor(st["mean"], dtype=torch.float32, device=self.device).reshape(3)
             self.std = torch.as_tensor(st["std"], dtype=torch.float32, device=self.device).reshape(3)
         self.normalised = self.mean is not None
+        # warm up now: the first CUDA call takes ~0.5 s, which made policy_node's first tick fault on stale
+        # observations (its executor is blocked meanwhile, so hand_state ages past hand.stale_s)
+        n_obj = int(model_conf.get("n_obj_points", 500))
+        rng = np.random.default_rng(0)
+        for _ in range(2):
+            self.predict(rng.normal(0.4, 0.1, (self.t_in, self.k, 3)), rng.normal(0.4, 0.1, (self.t_in, n_obj, 3)))
 
     @torch.no_grad()
     def predict(self, hand_hist, obj_hist):

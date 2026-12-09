@@ -68,3 +68,29 @@ def chain_json(joints):
     the link the joint moves (its visual mesh is drawn in that link's frame)."""
     return [{"name": j.name, "child": j.child, "type": j.type, "origin": np.round(j.origin, 9).tolist(),
              "axis": j.axis.tolist()} for j in joints]
+
+
+def link_frames(joints, q):
+    """Frames of the links a chain moves (Python twin of the dashboard's chainLinkFrames): {child link: T_base_link
+    (4x4)}, accumulating each joint's origin, then (revolute) its rotation about `axis`; i.e. where that link's
+    visual mesh sits. `joints`: a chain from `chain()` (base first).
+
+    q: a mapping {joint name: angle (rad)}, or a sequence with one angle per *revolute* joint of `joints`, in chain
+    order. Fixed joints need no value. Returns None if a revolute joint's value is missing or not finite."""
+    by_name = hasattr(q, "keys")
+    T, out, k = np.eye(4), {}, 0
+    for j in joints:
+        T = T @ j.origin
+        if j.type == "revolute":
+            if by_name:
+                v = q.get(j.name)
+            else:
+                v = q[k] if k < len(q) else None
+                k += 1
+            if v is None or not np.isfinite(v):
+                return None
+            R = np.eye(4)
+            R[:3, :3] = axis_angle_matrix(j.axis, float(v))
+            T = T @ R
+        out[j.child] = T
+    return out

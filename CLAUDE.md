@@ -50,7 +50,7 @@ builds).
 ## Commands (`cd packages/deploy`; tasks set `ROS_DOMAIN_ID` themselves)
 
 ```bash
-pixi run --as-is -e station real-vision   # hand + camera(s) + tracker + policy node + dashboard (domain 7, real Franka)
+pixi run --as-is -e station real-vision   # hand + camera(s) + tracker + policy node + station GUI (domain 7, real Franka)
 pixi run --as-is -e hw real               # the same without the tracker; the hand moves to neutral on startup
 pixi run --as-is -e hw real calibrate:=true   # recalibrate the hand (fingers sweep full range)
 ROS_DOMAIN_ID=7 pixi run --as-is -e hw ros2 topic echo --once /right/arm/end_effector_pose   # arm link check
@@ -114,22 +114,26 @@ nodes). No linter, formatter or tests are configured.
   frame, NaN = not tracked now), `/tracker/metrics` (per tick; the bridge charts `compute.*`, `valid.*`, lag,
   dropped, published, two_view, disagree) and `/tracker/state` (latched: status, message, cameras, prompts, report).
   `vision.cameras: [oak_1]` = single view (closer to the egocentric training data).
-- **Station** (`deploy/station/`): `server.py` = one process with a ROS bridge thread (`bridge.py`, node name
-  `"station"`) and a FastAPI app: `GET /api/config` (incl. `kinematics` chains for the skeleton views, camera
-  names/labels/channels from `cameras.use`, `expected_hz` without the unused cameras' topics), `POST /api/command`
-  (targets policy, hand, all, tracker), WebSocket `/ws` (JSON snapshot/ticks + binary JPEG frames, first byte =
-  index in `server.CHANNELS` = `<cam>.color`, `<cam>.depth`). `buffers.py`, `monitor.py` are ROS-free. The bridge
-  logs refused policy commands as warnings.
-- **Dashboard** (`packages/dashboard/web/`): static ES modules, no build step, no external libraries (works
-  offline). `app.js` = series store, WS client, panels (policy: Preview / Start / Stop / Home / Reset, Start asks
-  for confirmation; tracker; hand; cameras; topic health; policy metrics; events); `chart.js` = canvas time series;
-  `skeleton.js` = Arm and Hand cards (FK in the browser from `/api/config` `kinematics`; green policy targets while
-  previewing or running); `mesh3d.js` = the Arm card's robot meshes (plain WebGL under the 2D overlay, same camera):
-  Panda links + ORCA (tower fixed to the flange via `arm.T_flange_mount`, palm and fingers from `hand.q`), from
-  `packages/deploy/assets/robot/meshes.{bin,json}` served at `/robot` (converted from rwr_system's meshes by
-  `tools/convert_robot_meshes.py` on `tele-op`); the line skeleton when they're missing or WebGL fails. Layout via CSS `grid-template-areas` (`style.css`). New metrics appear without frontend
-  changes (`METRIC_NAMES` gives nicer titles). Esc = E-stop (`all/estop`: stop policy + hand e-stop, which
-  disconnects the hand until hand_node restarts). No login: keep `station.host: 127.0.0.1`.
+- **Station GUI** (`deploy/station/`, PySide6 + pyqtgraph; `python -m deploy.station.app`, started by the launch
+  file, `station:=false` skips it; closing it leaves the nodes running). `bridge.py` (`StationBridge`, node name
+  `"station"`) on a SingleThreadedExecutor thread fills ROS-free buffers (`buffers.SeriesStore`,
+  `monitor.HealthBoard`, `bridge.EventLog`, `latest_image`, `latest_objects`); a QTimer at `station.gui_hz`
+  refreshes the visible panels. `context.StationContext` = what panels get (conf, buffers, `cams` =
+  `CameraModel` per camera in use, `robot_hand`, `prompts`, `run_command(target, cmd)` on worker threads).
+  Panels = `views/*` `StationDock` subclasses listed in `app.DOCKS` ("module:Class"; a missing module shows a
+  placeholder): Control (policy Preview/Start/Stop/Home/Reset, Start/Home confirm; tracker; hand torque/estop),
+  Cameras (`views/cameras.py`, overlays from `overlays.py`: `@overlay("Name") def fn(cam, data) -> [Points |
+  Marker | Polyline]`, `project_base(cam, P_base)`; first ones: object points, centroids, robot keypoints),
+  Robot 3D + Hand (`views/robot3d.py`, `views/hand.py`, FK in `robot_model.py` + `kinematics.urdf.link_frames`,
+  meshes `packages/deploy/assets/robot/meshes.{bin,json}`), Metrics (`views/metrics.py`: `metric.*`,
+  `metric.tracker.*`, `derived.*_err` from `derived.py`), Topic health, Events. Esc anywhere / the top E-STOP =
+  policy stop + hand estop (disconnects the hand until hand_node restarts).
+  - Test without hardware: `cd packages/deploy && ROS_DOMAIN_ID=46 pixi run --as-is -e station python
+    tools/gui_check.py --policy --out DIR` (fake_station + policy_node in preview + hidden GUI screenshot, PASS/FAIL
+    table); `tools/fake_station.py` alone fakes hand, arm, camera, tracker (refuses domains 0/7).
+    `app.py --screenshot PATH --after S` renders hidden (`WA_DontShowOnScreen`; Qt `offscreen` has no OpenGL).
+  - The web dashboard (`packages/dashboard/web`, `station/server.py`, `camera.py`, fastapi deps) is no longer
+    launched; delete it once the GUI is confirmed on the robot.
 
 ## ROS networking (hard-won, keep)
 

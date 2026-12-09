@@ -28,6 +28,7 @@ from PySide6.QtWidgets import QApplication, QLabel, QMainWindow, QPushButton, QS
 
 from deploy import config as cfg
 from deploy.components import camera_names
+from deploy.station import derived
 from deploy.station.bridge import EventLog, StationBridge
 from deploy.station.buffers import SeriesStore
 from deploy.station.context import StationContext
@@ -158,6 +159,10 @@ class MainWindow(QMainWindow):
         if self.banner.text() != text:
             self.banner.setText(text)
             self.banner.setStyleSheet(style + " font-weight: bold; padding: 6px")
+        try:
+            derived.update(self.ctx, now)   # tracking-error series for the metrics, even with the 3D panels hidden
+        except Exception:  # noqa: BLE001
+            traceback.print_exc()
         for d in self.docks:
             try:
                 d.maybe_refresh(now)
