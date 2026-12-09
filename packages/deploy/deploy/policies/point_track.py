@@ -68,7 +68,12 @@ class PointTrackPolicy(Policy):
         cc = pc.get("chunk") or {}
         self.dt = 1.0 / float(pc["hz"])
         self.lookahead = float(cc.get("lookahead_s", self.dt))
-        self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
+        self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5), cc.get("ramp_s", 0.0))
+        # predict a new chunk every replan_every ticks (1 = every tick); in between the target keeps coming from the
+        # chunks already predicted (same blending, same lookahead), while the history still records every tick
+        self.replan_every = max(1, int(cc.get("replan_every", 1)))
+        self.ticks = 0
+        self.last_chunk = None
         self.slots = None
         self.debug = {}           # what the last act() computed (policy_node publishes it on POLICY_DEBUG)
 
@@ -103,6 +108,7 @@ class PointTrackPolicy(Policy):
         self.hand_hist = deque([kp] * self.t_in, maxlen=self.t_in)
         self.obj_hist = deque([obj] * self.t_in, maxlen=self.t_in)
         self.ensembler.reset()
+        self.ticks, self.last_chunk = 0, None
         self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
 
     def act(self, obs):
@@ -112,13 +118,21 @@ class PointTrackPolicy(Policy):
         obj, n_valid = self._objects(obs)
         self.hand_hist.append(kp)
         self.obj_hist.append(obj)
-        t_pred = time.perf_counter()
-        chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
-        infer_ms = 1e3 * (time.perf_counter() - t_pred)
-        chunk = transform_points(self.T_base_model, chunk.reshape(-1, 3)).reshape(chunk.shape)
-        self.ensembler.add(obs.t, chunk, self.dt)
+        replan = self.ticks % self.replan_every == 0 or self.last_chunk is None
+        self.ticks += 1
+        infer_ms = 0.0
+        if replan:
+            t_pred = time.perf_counter()
+            chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
+            infer_ms = 1e3 * (time.perf_counter() - t_pred)
+            chunk = transform_points(self.T_base_model, chunk.reshape(-1, 3)).reshape(chunk.shape)
+            self.ensembler.add(obs.t, chunk, self.dt)
+            self.last_chunk = chunk
+        chunk = self.last_chunk
         tau = obs.t + self.lookahead
-        target = self.ensembler.query(tau)
+        target = self.ensembler.query(tau, now=obs.t)
+        if target is None:                      # past the end of every chunk (replan_every too long): hold its end
+            target = chunk[-1]
         T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
         pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm,
                                                   wrist_meas=obs.hand_q[self.robot.wrist_index])
@@ -126,7 +140,9 @@ class PointTrackPolicy(Policy):
         self.debug = {"keypoints_now": transform_points(self.T_base_model, kp), "chunk": chunk, "target": target,
                       "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
                       "tip_err_mm": 1e3 * tip_err, "infer_ms": infer_ms, "n_obj_valid": n_valid}
+        self.debug["replanned"] = float(replan)
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3), "obj_tracked": n_valid, "infer_ms": infer_ms,
+                "replanned": float(replan),
                 "chunk_spread_mm": self.ensembler.spread(tau) * 1e3,
                 "target_move_mm": float(np.linalg.norm(target[:5] - self.debug["keypoints_now"][:5], axis=1).max() * 1e3)}
         return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None, info=info)

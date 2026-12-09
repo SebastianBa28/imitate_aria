@@ -4,6 +4,8 @@ A chunk predicted at time t0 holds positions for t0 + dt, t0 + 2 dt, ... (absolu
 different ticks can be averaged point by point). TemporalEnsembler blends every chunk younger than window_s at
 the query time (linear interpolation inside each chunk), weight exp(-k * age / dt): k > 0 favours newer chunks,
 k = 0 is a plain mean, k < 0 favours older ones (ACT's choice, smoother but laggier).
+ramp_s > 0 fades every new chunk in: its weight is also scaled by (now - t0 + dt) / ramp_s (capped at 1), so a fresh
+chunk takes over from the older ones over ramp_s instead of at once (useful when chunks come every few ticks).
 """
 from collections import deque
 
@@ -11,8 +13,8 @@ import numpy as np
 
 
 class TemporalEnsembler:
-    def __init__(self, window_s=1.0, k=0.5):
-        self.window_s, self.k = float(window_s), float(k)
+    def __init__(self, window_s=1.0, k=0.5, ramp_s=0.0):
+        self.window_s, self.k, self.ramp_s = float(window_s), float(k), float(ramp_s)
         self.chunks = deque()
 
     def reset(self):
@@ -37,8 +39,9 @@ class TemporalEnsembler:
         f = x - i
         return chunk[i] if f == 0 else (1 - f) * chunk[i] + f * chunk[min(i + 1, T - 1)]
 
-    def query(self, tau):
-        """Blended (K, 3) target for time tau, or None with no chunk covering tau."""
+    def query(self, tau, now=None):
+        """Blended (K, 3) target for time tau, or None with no chunk covering tau. now: the current time, for the
+        fade-in (ramp_s); without it chunks enter at full weight."""
         if not self.chunks:
             return None
         t_new = self.chunks[-1][0]
@@ -48,6 +51,8 @@ class TemporalEnsembler:
             if p is None:
                 continue
             w = np.exp(-self.k * (t_new - t0) / dt)
+            if self.ramp_s > 0 and now is not None:
+                w *= min(1.0, max(now - t0 + dt, 0.0) / self.ramp_s)
             acc = w * p if acc is None else acc + w * p
             wsum += w
         return None if acc is None else acc / wsum
