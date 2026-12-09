@@ -7,9 +7,10 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       ones forward-filled with their last position (as in training's clean())
   model             = the last t_in ticks of both -> t_out future keypoints (deploy/policies/core.py)
   target            = the chunks of the last chunk.window_s blended at t + chunk.lookahead_s (chunking.py)
-  command           = keypoints -> palm triangle (wrist + knuckles centroid) -> flange pose through the hand mount,
-                      the palm's pitch to the ORCA wrist first (held at retarget.wrist_deg, -65 = palm level), the arm
-                      the rest; fingertips -> HandIK in that palm frame (RobotHand.solve). 5-keypoint models keep the
+  command           = keypoints -> palm pose from the palm triangle (wrist + knuckles) -> flange pose through
+                      arm.T_flange_mount (bracket + adapter) at the measured wrist angle: the arm takes the palm's whole
+                      orientation; the ORCA wrist stays fixed at retarget.wrist_deg; fingertips -> HandIK in that palm
+                      frame (RobotHand.solve). 5-keypoint models keep the
                       current palm pose (the arm holds, only the fingers move).
 policy_node then applies its usual clamps (hand ROMs, arm workspace).
 
@@ -24,6 +25,7 @@ import numpy as np
 
 from deploy.policies.base import Action, Policy
 from deploy.policies.chunking import TemporalEnsembler
+from kinematics import hand
 from kinematics.hand_ik import HandIK
 from kinematics.hand_points import HandScaler, RobotHand, transform_points
 
@@ -62,7 +64,7 @@ class PointTrackPolicy(Policy):
         self.human_scale = not scaler.identity
         self.robot = RobotHand(conf["arm"]["T_flange_mount"], scaler=scaler,
                                ik=HandIK(posture_weight=rc.get("ik_posture_weight", 0.0)),
-                               wrist_q=np.deg2rad(rc.get("wrist_deg", -65.0)))
+                               wrist_q=np.deg2rad(rc.get("wrist_deg", hand.NEUTRAL_DEG["wrist"])))
         cc = pc.get("chunk") or {}
         self.dt = 1.0 / float(pc["hz"])
         self.lookahead = float(cc.get("lookahead_s", self.dt))
@@ -118,7 +120,8 @@ class PointTrackPolicy(Policy):
         tau = obs.t + self.lookahead
         target = self.ensembler.query(tau)
         T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
-        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm)
+        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm,
+                                                  wrist_meas=obs.hand_q[self.robot.wrist_index])
         self.q_cmd = q
         self.debug = {"keypoints_now": transform_points(self.T_base_model, kp), "chunk": chunk, "target": target,
                       "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
@@ -140,7 +143,8 @@ class PointTrackPolicy(Policy):
         self.ensembler.add(obs.t, chunk, self.dt)
         target = self.ensembler.query(obs.t + self.lookahead)
         T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
-        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm)
+        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm,
+                                                  wrist_meas=obs.hand_q[self.robot.wrist_index])
         self.q_cmd = q
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3)}
         return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None, info=info)

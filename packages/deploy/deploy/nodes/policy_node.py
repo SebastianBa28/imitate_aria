@@ -9,8 +9,8 @@ Every action goes out as the policy produced it, except: hand targets clamped to
 clipped to arm.workspace. There is no step or lead limit: a far target is sent in one command.
 home: with a policy that has home_action (PointTrackPolicy) every tick pushes a chunk of t_out identical home
 keypoints (arm.home flange pose + neutral hand) into the policy's ensembler and sends the blended, retargeted
-target; otherwise arm.home and the neutral hand go out directly. Reached = arm within 5 mm of arm.home and the hand
-within 2 deg of its command.
+target; otherwise arm.home and the neutral hand go out directly. Reached = arm within 5 mm of the flange target sent
+and the hand within 2 deg of its command.
 Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
 than ARM_FRAME. Stale observations (older than *.stale_s; object
 points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
@@ -241,7 +241,9 @@ class PolicyNode(Node):
         if self.status == "homing":
             # reached = the hand at its commanded pose (via IK it can differ slightly from NEUTRAL) and the arm at home
             done_hand = np.max(np.abs(self.hand_q - self.last_hand)) < np.deg2rad(2)
-            done_arm = arm_t is None or self.home is None or np.linalg.norm(self.arm[0] - self.home[:3]) < 0.005
+            # the arm at the flange target it is sent (through the policy, that target keeps the PALM at its home pose
+            # for the wrist's measured angle, so it can differ from arm.home when the wrist is off its fixed angle)
+            done_arm = arm_t is None or self.last_arm is None or np.linalg.norm(self.arm[0] - self.last_arm[0]) < 0.005
             if done_hand and done_arm:
                 self.status, self.message = "idle", "home: reached"
                 self.get_logger().info(self.message)

@@ -104,8 +104,10 @@ nodes). No linter, formatter or tests are configured.
   `policy.model.module` = `deploy.policies.vn_transformer:Policy` (train.py, `policy_*.pt`) or
   `deploy.policies.models.aina:AinaPolicy` (AINA's network, CC-BY-NC, `aina_*.pt` with mean/std inside);
   checkpoints load strictly) → `TemporalEnsembler` (`chunking.py`) → `RobotHand.solve`: the palm triangle (wrist +
-  knuckle centroid) gives the palm pose, its pitch goes to the ORCA wrist first (held at `retarget.wrist_deg` = −65
-  = palm level), the arm takes the rest; fingertips → HandIK. Only `policy.model.frame: robot`. Refuses to load
+  knuckles, at the current finger abduction) gives the palm pose; the flange pose puts the palm there through
+  `arm.T_flange_mount` at the wrist's **measured** angle, so the arm takes the palm's whole orientation; the ORCA
+  wrist is **fixed** (always commanded at `retarget.wrist_deg` = −9.75, the middle of its ROM; no wrist/arm pitch
+  split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
 - **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
@@ -174,6 +176,17 @@ nodes). No linter, formatter or tests are configured.
   at rest. Once every motor stopped answering after moving to neutral and the ttyACM devices re-enumerated
   (suspected brown-out; `sudo dmesg -w` would show it). The serial bus handles ~140–160 sync reads/s; hand_node reads
   at 100 Hz.
+- **Hand mount (2026-12-09)**: 90° L bracket `Franka_90deg_ORCAv2_revU` (`assets/robot/bracket.stl`, from
+  `RWR_Task2_Mount.3mf`): its leg's outer face on the flange (rotated 270°), the 8 mm adapter
+  (`assets/robot/adapter.stl`, from `FrankaConnector.step`, centred on the bracket's boss) on the base plate's inner
+  face, the ORCA on the adapter with its wrist axis parallel to the bracket walls. `arm.T_flange_mount` and
+  `arm.parts` (drawn in the Robot 3D view) in `station.yaml`; rotations were picked by projecting the bracket mesh
+  and finger tips on an oak_1 frame.
+- **ORCA wrist calibration**: orca_core maps the calibrated motor stops linearly onto `config/orca/config.yaml`
+  `joint_roms.wrist`; the wrist calibration can stop short (blocked, or under load), and orca_core skips the wrist
+  on recalibration unless `calibrate(force_wrist=True)`. The wrist motor's position reference shifts between
+  power-ups/swaps: recalibrate after replugging. Check against the camera with a torque-off sweep (fit true vs
+  reading). The current hand: true stops −56.5…+37 (= its `joint_roms.wrist`), held fixed at −9.75.
 - **Franka**: pose at ~30 Hz. `arm.home` = `[0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]` (flange
   pose measured 2026-12-07 with the Desk end-effector transform cleared). `arm.workspace` x from 0.07 to include it.
   The NUC runs the MPC controller; a Reflex (`power_limit_violation`) can stop the arm while the pose still streams:

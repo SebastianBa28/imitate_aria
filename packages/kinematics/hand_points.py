@@ -129,22 +129,20 @@ class HandScaler:
 class RobotHand:
     """The mounted ORCA: its keypoints from the measured state, and keypoint targets -> commands.
 
-    Pitch split: the ORCA wrist turns the palm about its own index-pinky axis. The palm's pitch below level
-    (pitch_from_triangle) goes to the wrist first, from the held angle wrist_q, as far as its range allows
-    (-65..+35 deg); the rest stays in the triangle's orientation, so the flange pose makes the arm take it. At -65 deg
-    the wrist is at its lower limit: fingertips down 0..+100 deg is all wrist, fingertips up is all arm."""
+    Fixed wrist: the policy never moves the ORCA wrist; it is commanded at wrist_q (hand.NEUTRAL, the middle of its
+    range) and the arm takes the palm's whole orientation, pitch included. The flange pose is derived from the target
+    palm pose through arm.T_flange_mount (bracket + adapter) and the wrist at its actual (measured) angle."""
 
-    def __init__(self, T_flange_mount, scaler=None, ik=None, wrist_q=np.deg2rad(-65.0), palm_offset=None, model=None):
-        """T_flange_mount: station.yaml arm.T_flange_mount. wrist_q: the ORCA wrist angle held for a level palm (rad).
-        palm_offset: optional 4x4 applied to the palm pose built from target keypoints (human wrist landmark
-        vs the ORCA wrist joint)."""
+    def __init__(self, T_flange_mount, scaler=None, ik=None, wrist_q=None, palm_offset=None, model=None):
+        """T_flange_mount: station.yaml arm.T_flange_mount. wrist_q: the fixed ORCA wrist angle (rad, default
+        hand.NEUTRAL). palm_offset: optional 4x4 applied to the palm pose built from target keypoints (human wrist
+        landmark vs the ORCA wrist joint)."""
         self.model = model or OrcaHand()
         self.T_flange_mount = list(T_flange_mount)
         self.scaler = scaler or HandScaler(model=self.model)
         self.ik = ik or HandIK(self.model)
-        self.wrist_q = float(wrist_q)
+        self.wrist_q = float(hand.NEUTRAL_RAD[_WRIST_I] if wrist_q is None else wrist_q)
         self.wrist_index = _WRIST_I
-        self.wrist_lo, self.wrist_hi = (float(np.deg2rad(v)) for v in hand.ROM_DEG["wrist"])
         self.palm_offset = np.eye(4) if palm_offset is None else np.asarray(palm_offset, dtype=np.float64)
         self.R_palm_wf = palm_alignment(self.model)
         # the palm triangle in the palm frame, at q = 0 (knuckles at zero abduction: fixed in the palm)
@@ -179,34 +177,25 @@ class RobotHand:
         T[:3, 3] = np.asarray(pts, dtype=np.float64)[[WRIST, INDEX_KNUCKLE, PINKY_KNUCKLE]].mean(0)
         return T
 
-    @staticmethod
-    def pitch_from_triangle(T_base_tri):
-        """The palm's pitch (rad) below level: how far its knuckle direction (triangle +z) points below the
-        horizontal (+ = fingertips down, the wrist's flexion direction). The base frame's z is up."""
-        return float(np.arcsin(np.clip(-T_base_tri[2, 2], -1.0, 1.0)))
-
-    def split_pitch(self, pitch):
-        """pitch (rad, from the held wrist angle) -> (wrist angle to command, pitch left for the arm)."""
-        w = float(np.clip(self.wrist_q + pitch, self.wrist_lo, self.wrist_hi))
-        return w, pitch - (w - self.wrist_q)
-
-    def solve(self, targets, q_prev, T_base_palm=None):
+    def solve(self, targets, q_prev, T_base_palm=None, wrist_meas=None):
         """Keypoint targets (K, 3) in the base frame -> (flange_pos, flange_quat, hand_q (17,), tip errors (5,) m).
 
-        K = 8: the palm triangle comes from the wrist and knuckle targets; the palm's pitch goes to the ORCA wrist
-        first (split_pitch), and the flange pose puts the triangle on the targets at that wrist angle (arm + forearm +
-        palm rigid). K = 5 (fingertips only): pass T_base_palm (e.g. the current palm pose: the arm holds, only the
-        fingers move); the wrist is commanded at the held angle. Fingertips are moved into the palm frame, scaled to
-        the ORCA (HandScaler.human_to_orca) and solved finger by finger with HandIK (warm start q_prev)."""
+        K = 8: the palm pose comes from the wrist and knuckle targets (the palm triangle), its whole orientation
+        included; the flange pose puts the palm there through arm.T_flange_mount at the wrist's actual angle
+        (wrist_meas, the measured wrist, else the fixed wrist_q), so the arm takes all of the pitch. K = 5 (fingertips
+        only): pass T_base_palm (e.g. the current palm pose: the arm holds, only the fingers move). Either way the
+        wrist is commanded at the fixed wrist_q. Fingertips are moved into the palm frame, scaled to the ORCA
+        (HandScaler.human_to_orca) and solved finger by finger with HandIK (warm start q_prev)."""
         targets = np.asarray(targets, dtype=np.float64)
-        wrist = self.wrist_q
         if len(targets) >= 8:
-            T_tri = self.triangle_pose(targets)
-            wrist = self.split_pitch(self.pitch_from_triangle(T_tri))[0]
-            T_base_palm = T_tri @ np.linalg.inv(self.T_palm_tri) @ self.palm_offset
+            # the triangle in the palm frame at the current finger abduction (the knuckles move a little with it)
+            q_ref = np.asarray(q_prev, dtype=np.float64) if q_prev is not None and np.isfinite(q_prev).all() else None
+            T_palm_tri = self.T_palm_tri if q_ref is None else self.triangle_pose(orca_keypoints(q_ref, self.model))
+            T_base_palm = self.triangle_pose(targets) @ np.linalg.inv(T_palm_tri) @ self.palm_offset
         elif T_base_palm is None:
             raise ValueError("fingertip-only targets need T_base_palm (the palm pose to keep)")
+        wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
         pts_palm = self.scaler.human_to_orca(transform_points(np.linalg.inv(T_base_palm), targets[:8]))
-        res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=wrist)
-        T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist))
+        res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=self.wrist_q)
+        T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
