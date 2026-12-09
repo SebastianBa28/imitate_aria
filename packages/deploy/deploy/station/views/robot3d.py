@@ -282,6 +282,19 @@ class Robot3DDock(StationCard):
                 self.meshes[name] = item
         except FileNotFoundError as e:
             ctx.events.add("warn", "station", f"robot meshes not found, drawing a skeleton: {e}")
+        # the bracket between flange and ORCA (station.yaml arm.bracket), light grey, fixed to the flange
+        self.bracket, self.T_flange_bracket = None, None
+        try:
+            b = robot_model.load_bracket(ctx.conf)
+            if b is not None:
+                p, n, f, self.T_flange_bracket = b
+                md = gl.MeshData(vertexes=p, faces=f, vertexColors=np.tile([[0.86, 0.86, 0.84, 1.0]], (len(p), 1)))
+                md._vertexNormals = n
+                self.bracket = gl.GLMeshItem(meshdata=md, smooth=True, shader=LAMBERT, glOptions="opaque")
+                self.bracket.setVisible(False)
+                v.addItem(self.bracket)
+        except Exception as e:  # noqa: BLE001
+            ctx.events.add("warn", "station", f"bracket mesh not loaded: {e}")
         self.skeleton = line(color=(*MEASURED[:3], 0.85), width=5, mode="line_strip")
         v.addItem(self.skeleton)
 
@@ -343,6 +356,9 @@ class Robot3DDock(StationCard):
                 item.setVisible(T is not None)
                 if T is not None:
                     item.setTransform(qmatrix(T))
+            if self.bracket is not None:
+                self.bracket.setVisible(True)
+                self.bracket.setTransform(qmatrix(T_flange @ self.T_flange_bracket))
             if not self.meshes:
                 pts = [links[k][:3, 3] for k in [f"right_link{i}" for i in range(9)] if k in links]
                 pts.append(hand_links["palm"][:3, 3] if "palm" in hand_links else ee)
@@ -351,6 +367,8 @@ class Robot3DDock(StationCard):
         else:
             for item in self.meshes.values():
                 item.setVisible(False)
+            if self.bracket is not None:
+                self.bracket.setVisible(False)
             self.skeleton.setVisible(False)
             if finite(m):
                 ee = m   # no joint angles: the end effector alone

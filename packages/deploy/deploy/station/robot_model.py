@@ -172,6 +172,22 @@ def load_meshes(path=MESHES_PATH):
     return out
 
 
+def load_bracket(conf):
+    """(positions (V, 3) f32, normals (V, 3) f32, faces (F, 3) int32, T_flange_bracket (4, 4)) for station.yaml
+    arm.bracket (a mount between the flange and the ORCA, drawn by the GUI), or None without one."""
+    bc = (conf.get("arm") or {}).get("bracket")
+    if not bc:
+        return None
+    from deploy import config as cfg
+    from kinematics.urdf import rpy_matrix
+    d = np.load(cfg.resolve(bc["mesh"]))
+    v = np.asarray(bc["T_flange_bracket"], dtype=np.float64)
+    T = np.eye(4)
+    T[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
+    T[:3, 3] = v[:3]
+    return d["V"].astype(np.float32), d["N"].astype(np.float32), d["F"].astype(np.int32), T
+
+
 def for_context(ctx):
     """One RobotModel per StationContext, shared by the robot panels and derived.py."""
     m = getattr(ctx, "_robot_model", None)

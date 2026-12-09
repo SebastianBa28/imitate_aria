@@ -215,6 +215,59 @@ def robot_skeleton(cam, data):
     return out
 
 
+_BRACKET = {}
+
+
+def _bracket_mesh():
+    """(V (N, 3) m, F (M, 3), T_flange_bracket) from station.yaml arm.bracket, or None; loaded once."""
+    if "mesh" not in _BRACKET:
+        from deploy import config as cfg
+        from deploy.station.robot_model import load_bracket
+        b = load_bracket(cfg.load())
+        _BRACKET["mesh"] = None if b is None else (b[0].astype(np.float64), b[2], b[3])
+    return _BRACKET["mesh"]
+
+
+@overlay("Bracket")
+def bracket(cam, data):
+    """Outline of the mount between the flange and the ORCA (station.yaml arm.bracket, the 3MF's mesh) at the
+    measured flange pose: it should sit on the real bracket (checks camera calibration, arm pose, mount)."""
+    import cv2
+    m = _bracket_mesh()
+    pos, quat = data.get("arm_pos"), data.get("arm_quat")
+    if m is None or pos is None or quat is None:
+        return []
+    from kinematics.transforms import pose_to_matrix
+    V, F, T_fb = m
+    key = (cam.name, *np.round(np.asarray(pos, float), 4), *np.round(np.asarray(quat, float), 3))   # ~0.1 mm / ~0.2 deg
+    cached = _BRACKET.get(("prims", cam.name))
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    T = pose_to_matrix(pos, quat) @ T_fb
+    uv = cam.project(cam.from_base((T[:3, :3] @ V.T).T + T[:3, 3]))
+    w, h = int(cam.size[0]), int(cam.size[1])
+    ok = np.isfinite(uv).all(1)
+    tri = F[ok[F].all(1)]
+    if not len(tri):
+        return []
+    k = 0.5                                      # rasterise at half resolution (fast enough to redraw at frame rate)
+    pad = 100                                    # draw beyond the image so outlines cut by the edge stay closed
+    mask = np.zeros((int(h * k) + 2 * pad, int(w * k) + 2 * pad), np.uint8)
+    cv2.fillPoly(mask, list((uv[tri] * k + pad).astype(np.int32)), 255)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))   # the simplified mesh has pinholes
+    contours, _ = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    segs = []
+    for c in contours:
+        if cv2.contourArea(c) < 300 * k * k:     # keep the outline and the real openings, not slivers
+            continue
+        c = cv2.approxPolyDP(c, 1.0, True)
+        pts = (c[:, 0, :].astype(np.float64) - pad) / k
+        segs += [*pts, pts[0], (np.nan, np.nan)]
+    out = [Polyline(np.array(segs), (255, 60, 220, 230), 2.0)] if segs else []
+    _BRACKET[("prims", cam.name)] = (key, out)
+    return out
+
+
 @overlay("Robot keypoints", default=False)
 def robot_keypoints(cam, data):
     """The mounted ORCA's 8 keypoints (tips, wrist, knuckles) from the measured arm pose + hand joints, the flange,
