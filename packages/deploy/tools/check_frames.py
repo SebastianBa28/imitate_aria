@@ -1,7 +1,7 @@
 """Online check of the camera -> robot base transforms, while tracker_node runs. Subscribes only (commands nothing).
 
     cd packages/deploy
-    ROS_DOMAIN_ID=7 pixi run -e hw python tools/check_frames.py
+    ROS_DOMAIN_ID=7 pixi run -e hw python tools/check_frames.py [--cams oak_1]   # default: station.yaml vision.cameras
 
 Shows both camera images with, drawn from the ROBOT frame back into each image through the station calibration
 (cam_world_calib.json + world_base_calib.json, the same CameraModel the tracker lifts with):
@@ -20,6 +20,7 @@ Text (window + terminal every 2 s): per object the number of valid slots, centro
 near the table, z_table = world z 0 in the base frame), and the end effector's offset to each centroid (put the
 flange right above an object: dx, dy should be ~0). Quit with q in the window or q + Enter in the terminal.
 """
+import argparse
 import json
 import threading
 import time
@@ -40,7 +41,7 @@ from kinematics import contract, hand
 from kinematics.hand_points import RobotHand
 
 COLOURS = [(0, 200, 255), (255, 120, 0), (0, 255, 0), (255, 0, 255)]   # BGR per obj_id
-SCALE = 0.75                                                           # display scale of each 960x540 view
+SCALE = 0.75                                                           # display scale of each camera view
 
 
 def quat_to_R(q):
@@ -227,12 +228,19 @@ def summary(points, pose, prompts, z_table):
 
 
 def main():
+    ap = argparse.ArgumentParser(description="camera views with the robot-frame overlays")
+    ap.add_argument("--cams", nargs="+", choices=contract.CAMERAS, help="cameras to show (default: vision.cameras)")
+    args = ap.parse_args()
     conf = cfg.load()
     vc, cc = conf["vision"], conf["cameras"]
-    names = list(vc.get("cameras") or contract.CAMERAS)
+    names = list(args.cams or vc.get("cameras") or contract.CAMERAS)
     size = (cc["width"], cc["height"])
-    cams = load_cameras(cfg.resolve(cc["cam_world_calib"]), cfg.resolve(cc["world_base_calib"]), names, size,
-                        vc.get("depth_correction", True), tuple(vc.get("z_range_m", (0.15, 1.5))))
+    try:
+        cams = load_cameras(cfg.resolve(cc["cam_world_calib"]), cfg.resolve(cc["world_base_calib"]), names, size,
+                            vc.get("depth_correction", True), tuple(vc.get("z_range_m", (0.15, 1.5))))
+    except ValueError as e:      # calibration for another sensor mode: show the plain images, no robot-frame overlays
+        print(f"WARNING: {e}\n  -> showing the camera images without the robot-frame overlays")
+        cams = {}
     T_base_world = np.array(json.loads(cfg.resolve(cc["world_base_calib"]).read_text())["T_base_world"])
     z_table = float(T_base_world[2, 3])        # world z = 0 (the table, board surface - z_mm) in the base frame
     prompts = list(vc["prompts"])
@@ -262,7 +270,13 @@ def main():
                     continue
                 rgb = image_to_numpy(msg)
                 img = cv2.resize(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), (W, H))
-                cam = cams[n]
+                cam = cams.get(n)
+                if cam is None:
+                    cv2.putText(img, f"{n}: NOT CALIBRATED for {size[0]}x{size[1]}: no overlays (run calib-cams)",
+                                (15, H - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1, cv2.LINE_AA)
+                    cv2.putText(img, n, (15, 35), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (255, 255, 255), 2, cv2.LINE_AA)
+                    tiles.append(img)
+                    continue
                 draw_box(img, cam, ws, (160, 160, 160))
                 draw_axes(img, cam, np.zeros(3), np.eye(3), 0.1, "base")
                 if points is not None:

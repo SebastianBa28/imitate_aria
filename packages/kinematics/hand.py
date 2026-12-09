@@ -1,6 +1,6 @@
 """ORCA v2 right hand: joint order, ranges of motion and neutral pose.
 
-Same order as orca_core's `joint_ids` (packages/deploy/config/orca_config.yaml) and the
+Same order as orca_core's `joint_ids` (packages/deploy/config/orca/config.yaml) and the
 joint names of the orcahand_v2 URDF. Degrees here; every ROS topic carries radians.
 """
 import numpy as np
@@ -26,7 +26,7 @@ ROM_DEG = {
 }
 
 NEUTRAL_DEG = {
-    "wrist": -20,
+    "wrist": -65,                       # = policy.retarget.wrist_deg: the held angle of the arm/wrist split (palm level)
     "thumb_cmc": 0, "thumb_abd": 50, "thumb_mcp": 33, "thumb_dip": 18,
     "index_abd": -14, "index_mcp": 2, "index_pip": 6,
     "middle_abd": -4, "middle_mcp": 2, "middle_pip": 4,

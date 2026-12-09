@@ -4,8 +4,8 @@
     pixi run -e hw calib-cams                     # oak_node must NOT be running (the script opens the OAKs)
     pixi run -e hw calib-cams --resolve ../../raw_data/calib/cams_dec05      # solve a saved run again, no cameras
 
-A preview window shows both cameras with the detected board corners. Keys (in the preview window):
-    ENTER  capture: ~5 frames per camera; refused if the board moved during them
+A preview window shows both cameras with the detected board corners. Keys (in the preview window, or typed in the terminal followed by Enter):
+    ENTER  capture (or SPACE): ~5 frames per camera; refused if the board moved during them
     d      delete the last capture
     q      solve, print the checks, write the run folder, then ask before overwriting the station's file
 
@@ -133,6 +133,8 @@ def result_json(sol, session, run_name):
         "clip": run_name,
         "cameras": {c: {"T_world_cam": sol["T_world_cam"][c].tolist(), "K": session["cameras"][c]["K"],
                         "dist": session["cameras"][c]["dist"], "size": list(live.SIZE),
+                        "lens": session["cameras"][c].get("lens"),
+                        "focal_scale": session["cameras"][c].get("focal_scale", 1.0),
                         "mxid": session["cameras"][c]["mxid"], "rms_px": round(sol["rms"][c], 3),
                         "n_obs": sol["n_obs"][c], "depth_correction": sol["depth"].get(c)}
                     for c in session["cameras"]},
@@ -200,14 +202,15 @@ def main():
     cams = live.open_cameras(contract.CAMERAS, args.fps)
     root = live.run_dir("cams")
     session = {"board": spec, "frames_per_capture": args.frames, "still_px": args.still_px,
-               "cameras": {n: {"mxid": c.mxid, "K": c.K.tolist(), "dist": c.dist.tolist()} for n, c in cams.items()}}
+               "cameras": {n: {"mxid": c.mxid, "K": c.K.tolist(), "dist": c.dist.tolist(), "lens": c.cam.lens,
+                               "focal_scale": c.cam.focal_scale} for n, c in cams.items()}}
     live.write_json(root / "session.json", session)
     K = {n: c.K for n, c in cams.items()}
     dist = {n: c.dist for n, c in cams.items()}
     captures = []
     prev = {}
     print(f"run folder {root}\nFIRST capture: board flat on the table, seen by every camera.\n"
-          "Keys in the preview window: ENTER capture | d delete last | q solve and finish")
+          "Keys (preview window, or the terminal + Enter): ENTER capture | d delete last | q solve and finish")
 
     def capture():
         t0 = time.time()
@@ -286,16 +289,16 @@ def main():
             cv2.putText(view, status, (15, view.shape[0] - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2,
                         cv2.LINE_AA)
             cv2.imshow("calibrate cams", view)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (13, 10):
+            key = live.read_key()
+            if key == "capture":
                 print(f"capturing {len(captures):02d}...", flush=True)
                 capture()
-            elif key == ord("d"):
+            elif key == "delete":
                 if captures:
                     captures.pop()
                     live.write_json(root / "captures.json", captures)
                     print(f"  deleted capture {len(captures):02d} ({len(captures)} left)")
-            elif key == ord("q"):
+            elif key == "quit":
                 break
     finally:
         cv2.destroyAllWindows()

@@ -1,5 +1,5 @@
-"""Live inputs shared by the two calibration scripts: the OAKs (opened directly through deploy.hw.oak at the full
-1920x1080, so oak_node must not be running), the end-effector pose from ROS, and the run folder."""
+"""Live inputs shared by the two calibration scripts: the OAKs (opened directly through deploy.hw.oak at SIZE, the
+largest output of the full-sensor mode, so oak_node must not be running), the end-effector pose from ROS, and the run folder."""
 import collections
 import datetime
 import hashlib
@@ -10,23 +10,24 @@ from pathlib import Path
 
 import numpy as np
 
-SIZE = (1920, 1080)          # calibrate at the sensor's full resolution; deployment scales K down from it
+SIZE = (1344, 1008)          # calibrate at deploy.hw.oak's largest size (MAX_W x MAX_H, full field of view);
+                             # deployment scales K down from it (cameras.width/height, also 4:3)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class OakReader(threading.Thread):
     """One OAK: keeps the newest frames; collect() returns the next n frames captured after a time."""
 
-    def __init__(self, name, mxid, fps, ir_ma):
+    def __init__(self, name, mxid, fps, ir_ma, lens=None, focal_scale=1.0):
         super().__init__(daemon=True, name=name)
         import depthai as dai
 
         from deploy.hw.oak import OakCamera
         self.name = name
-        self.cam = OakCamera(mxid, SIZE[0], SIZE[1], fps, ir_ma)
+        self.cam = OakCamera(mxid, SIZE[0], SIZE[1], fps, ir_ma, lens=lens, focal_scale=focal_scale)
         calib = self.cam.device.readCalibration()
         a = dai.CameraBoardSocket.CAM_A
-        self.K = np.array(calib.getCameraIntrinsics(a, SIZE[0], SIZE[1]), np.float64)
+        self.K = np.array(self.cam.K, np.float64)          # factory K, focal scaled for a refocused lens
         self.dist = np.array(calib.getDistortionCoefficients(a), np.float64)    # 14 rational coefficients
         self.mxid = mxid
         self.clock_offset = time.time() - time.monotonic()   # depthai timestamps are host steady_clock
@@ -44,7 +45,7 @@ class OakReader(threading.Thread):
                 c, d = group["rgb"], group["depth"]
                 t = c.getTimestamp().total_seconds() + self.clock_offset
                 with self.cond:
-                    self.frames.append((t, c.getCvFrame(), d.getFrame()))
+                    self.frames.append((t, self.cam.bgr(c), d.getFrame()))
                     self.cond.notify_all()
         except Exception as e:  # noqa: BLE001  (unplugged)
             self.error = f"{type(e).__name__}: {e}"
@@ -75,15 +76,17 @@ class OakReader(threading.Thread):
 def open_cameras(names, fps=15, ir_ma=None):
     """{name: started OakReader} for contract.CAMERAS, same naming as oak_node (station.yaml cameras.mxid)."""
     from deploy import config as cfg
-    from deploy.hw.oak import assign, connected_mxids
+    from deploy.hw.oak import assign, connected_mxids, lens_for
     conf = cfg.load()["cameras"]
     ir_ma = conf.get("ir_projector_ma", 0) if ir_ma is None else ir_ma
     mxids = assign(names, conf.get("mxid"), connected_mxids())
     cams = {}
     try:
         for n in names:
-            cams[n] = OakReader(n, mxids[n], fps, ir_ma)
-            print(f"  {n}: {cams[n].cam.product} {mxids[n]}, USB {cams[n].cam.usb}, lens {cams[n].cam.lens}")
+            cams[n] = OakReader(n, mxids[n], fps, ir_ma, **lens_for(conf, n))
+            c = cams[n].cam
+            print(f"  {n}: {c.product} {mxids[n]}, USB {c.usb}, lens {c.lens}"
+                  + ("" if c.lens == c.lens_factory else f" (factory {c.lens_factory}, focal x{c.focal_scale:.4f})"))
     except BaseException:
         close_cameras(cams)
         raise
@@ -133,6 +136,32 @@ def write_json(path, data):
 
 def file_sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def read_key():
+    """'capture' | 'delete' | 'quit' | None, from the preview window OR the terminal.
+
+    The window: Enter / keypad Enter / space, d, q. The terminal (fallback; the Qt preview window doesn't always
+    get key events): an empty line (Enter) = capture, 'd' + Enter, 'q' + Enter. Also pumps the window's events, so
+    call it once per loop instead of cv2.waitKey."""
+    import select
+    import sys
+
+    import cv2
+    key = cv2.waitKey(1)
+    if key != -1:
+        k = key & 0xFF
+        if k in (13, 10, 141, ord(" ")):    # Enter, keypad Enter (X11 keysym 0xff8d), space
+            return "capture"
+        if k == ord("d"):
+            return "delete"
+        if k == ord("q"):
+            return "quit"
+        print(f"  (key code {key} ignored)", flush=True)
+    if sys.stdin.isatty() and select.select([sys.stdin], [], [], 0)[0]:
+        line = sys.stdin.readline().strip().lower()
+        return {"": "capture", "c": "capture", "d": "delete", "q": "quit"}.get(line)
+    return None
 
 
 def confirm(question):

@@ -3,7 +3,7 @@ robot base frame. Ported from aina's SceneCamera (packages/data/aina/scene_io.py
 
 Two files (aina branch scripts):
 - cam_world_calib.json (scene_calib.py, ChArUco board on the table): per camera T_world_cam (world = the table
-  frame), K + 14 OpenCV rational coefficients at the calibrated size (1920x1080) and the depth correction
+  frame), K + 14 OpenCV rational coefficients at the calibrated size (calibrate.live.SIZE) and the depth correction
   1/z_true = a/z_sensor + b.
 - world_base_calib.json (scene_handeye.py, AprilTag on the flange): T_base_world, which maps the table frame into
   the robot base frame (contract.ARM_FRAME).
@@ -51,6 +51,9 @@ class CameraModel:
         c = cam_world["cameras"][name]
         src = tuple(c["size"])
         size = tuple(size or src)
+        if abs(src[0] * size[1] - src[1] * size[0]) > max(src):     # scaling K only works within one aspect ratio
+            raise ValueError(f"{name}: calibrated at {src[0]}x{src[1]} but the frames are {size[0]}x{size[1]} (another "
+                             "aspect ratio / sensor mode): recalibrate the cameras (pixi run -e hw calib-cams)")
         K = scale_intrinsics(c["K"], src, size)
         T_base_cam = np.asarray(T_base_world, dtype=np.float64) @ np.asarray(c["T_world_cam"], dtype=np.float64)
         corr = c.get("depth_correction") if depth_correction else None

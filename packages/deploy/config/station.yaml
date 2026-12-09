@@ -9,10 +9,12 @@ hand:
 arm:
   # every policy arm target is clipped to this box (m, in ARM_FRAME); no step or lead limit
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
-  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Measured at the robot 2026-12-06 (arm joints
-  # [-80.1, -40.4, 0.3, -145.8, 20.0, 108.5, 50.2] deg: elbow 23 deg from the -169 deg where the MPC stopped it;
-  # ORCA wrist -63 deg, palm 26 deg fingertips-down). Previous home (elbow -159.7): [0.1088, -0.2052, 0.5106, ...].
-  home: [0.0857, -0.3351, 0.5074, -0.3689, 0.9143, -0.0689, 0.1525]
+  # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Measured at the robot 2026-12-07 with the Desk
+  # end-effector transform cleared (reported pose = flange FK, checked to 0.0 mm); arm joints
+  # [-7.7, -44.8, -32.5, -157.9, -12.7, 147.2, 23.3] deg (elbow 11 deg from the -169 deg where the MPC stopped it);
+  # ORCA wrist -63.1 deg (after the wrist recalibration of 2026-12-07).
+  # Earlier homes were read with a 130 mm end-effector offset applied in Desk and are not flange poses.
+  home: [0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg)]: 8 mm adapter plate (CAD),
   # 45 deg yaw confirmed by eye at the robot 2026-11-28 (tele-op branch). kinematics.hand_points.flange_to_palm
@@ -26,8 +28,13 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
   mxid: {oak: "18443010011AAA0F00", oak_1: "19443010914B9A2E00"}
-  width: 960                        # colour: the 1080p sensor scaled on the camera by one factor (full FOV);
-  height: 540                       # depth (640x400 stereo) is aligned to it on the camera at this size
+  # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
+  # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (focal_scale = the focal length at
+  # `position` / at the factory position, measured on a still board). A change needs calib-cams and calib-handeye.
+  # oak_1 2026-12-08: 116 = sharp at mid range; focal_scale measured twice (0.98502 at 231 px radius, 0.98442 at 97 px)
+  lens: {oak_1: {position: 116, focal_scale: 0.98502}}
+  width: 960                        # colour: the full sensor (binned 1352x1012, ~63 x 50 deg) resized to this; 4:3,
+  height: 720                       # width a multiple of 16. Depth (640x400 stereo) is aligned to it on the camera
   fps: 30
   ir_projector_ma: 800              # IR dot projector, 0 = off; as in the in-scene recordings (with it off,
                                     # depth on the plain table read 4-8 % too far)
@@ -35,9 +42,9 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
 vision:                             # object tracker (deploy/nodes/tracker_node.py, pixi `station` env, GPU)
   enabled: true                     # true: the `real` launch also starts tracker_node (tracker:= overrides)
   device: cuda
-  cameras: [oak]             # [oak] = single-view mode (closer to the egocentric training data)
+  cameras: [oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
-  n_points: [250, 450]              # slots per object, as in the dataset (dataset_io.place_points)
+  n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
   segment:
     dino_model: IDEA-Research/grounding-dino-base
     sam_backend: transformers       # transformers (downloads facebook/sam2.1-hiera-large once) | ultralytics (uv env)
@@ -55,7 +62,7 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
                                     # each costs a full window call (~250 ms bf16 on an RTX 4060 Ti)
   queries: {cross_camera: true, depth_tol_m: 0.008, depth_tol_rel: 0.01, mask_dilate_px: 3}
   fusion: {gate_m: 0.02, max_dt_s: 0.1}
-  lift_radius_px: 4                 # depth window half-size at 960x540 (7 px at 1080p offline)
+  lift_radius_px: 4                 # depth window half-size at 960x720 (same pixel scale as the old 960x540)
   z_range_m: [0.15, 1.5]
   depth_correction: true            # cam_world_calib.json depth_correction per camera
   stale_s: 2.0                      # policy faults if the object points are older (commit-only: ~0.8 s refresh + compute)

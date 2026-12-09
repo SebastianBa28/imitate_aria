@@ -42,6 +42,9 @@ OBJECT_POINTS = "/tracker/object_points"   # sensor_msgs/PointCloud2 in ARM_FRAM
                                            # not tracked now), obj_id (uint8); fixed slots per object (station.yaml
                                            # vision.n_points); stamp = capture time of the newest frame used
 TRACKER_COMMAND = "/tracker/command"       # std_msgs/String: init (segment + start tracking) | stop
+TRACKER_METRICS = "/tracker/metrics"       # std_msgs/String, one JSON object per tracking tick (tracker_node.tick_metrics)
 
 # policy
-POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|stop|reset|home
+POLICY_COMMAND = "/policy/command"                 # std_msgs/String: start|preview|stop|reset|home
+POLICY_DEBUG = "/policy/debug"                     # std_msgs/String, one JSON object per tick while running/previewing
+                                                   # (policy_node.publish_debug: prediction, target, flange step)

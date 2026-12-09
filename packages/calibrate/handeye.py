@@ -7,8 +7,8 @@ OAKs at 10-20 arm poses. Writes world_base_calib.json (T_base_world: table frame
 
 Needs the station's cam_world_calib.json (calib-cams) from the same, unmoved cameras. Listens to the end-effector
 pose only; never commands the arm: move it yourself (Desk guiding mode) between captures.
-Keys (in the preview window):
-    ENTER  capture: waits until the arm is still, then ~5 frames per camera + the averaged end-effector pose
+Keys (in the preview window, or typed in the terminal followed by Enter):
+    ENTER  capture (or SPACE): waits until the arm is still, then ~5 frames per camera + the averaged end-effector pose
     d      delete the last capture
     q      solve, print the residuals and the scale check, write the run folder, then ask before overwriting the
            station's file
@@ -196,7 +196,7 @@ def main():
                "still": {"mm": args.still_mm, "deg": args.still_deg, "s": args.still_s}}
     live.write_json(root / "session.json", session)
     captures, next_index = [], 0
-    print(f"run folder {root}\nKeys in the preview window: ENTER capture | d delete last | q solve and finish")
+    print(f"run folder {root}\nKeys (preview window, or the terminal + Enter): ENTER capture | d delete last | q solve and finish")
 
     def capture():
         nonlocal next_index
@@ -269,16 +269,16 @@ def main():
             cv2.putText(view, f"poses {len(captures)}  |  {text}", (15, view.shape[0] - 20),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 255, 255), 2, cv2.LINE_AA)
             cv2.imshow("calibrate handeye", view)
-            key = cv2.waitKey(1) & 0xFF
-            if key in (13, 10):
+            key = live.read_key()
+            if key == "capture":
                 print(f"capturing pose {next_index:02d}...", flush=True)
                 capture()
-            elif key == ord("d"):
+            elif key == "delete":
                 if captures:
                     e = captures.pop()
                     live.write_json(root / "captures.json", captures)
                     print(f"  deleted pose {e['index']:02d} ({len(captures)} left)")
-            elif key == ord("q"):
+            elif key == "quit":
                 break
     finally:
         cv2.destroyAllWindows()

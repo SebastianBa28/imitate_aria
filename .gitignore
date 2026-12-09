@@ -46,9 +46,9 @@ third_party/
 datasets/
 
 
-# ORCA calibration, written by orca_core next to packages/deploy/config/orca_config.yaml; specific to one
-# physical hand, back it up outside git
-packages/deploy/config/calibration*.yaml
+# ORCA calibration, written by orca_core next to packages/deploy/config/orca/config.yaml (orca_core requires that
+# file name); specific to one physical hand, back it up outside git
+packages/deploy/config/orca/calibration*.yaml
 
 # robot env (packages/deploy): pixi environment (pixi.lock is committed) and editable-install metadata
 .pixi/

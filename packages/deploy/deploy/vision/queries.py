@@ -1,7 +1,7 @@
 """Object point slots and their tracking queries in every camera (no ROS, no torch).
 
 Slots follow the training data's layout (dataset_io.place_points on the aina branch): object k owns
-n_points[k] consecutive slots (cube 0-249, box 250-699 for the default prompts); a slot never changes object or
+n_points[k] consecutive slots (cube 0-199, tray 200-499 for the default prompts); a slot never changes object or
 physical point. At init, each camera that segmented object k samples its share of the object's slots inside its
 mask (pixels with valid depth): that camera is the slot's primary. With cross_camera, the slot's 3D point is
 projected into every other camera and queried there too when it is visible: inside image, inside that camera's
