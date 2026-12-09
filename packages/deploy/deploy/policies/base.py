@@ -41,3 +41,6 @@ class Policy:
 
     def act(self, obs: Observation) -> Action:
         raise NotImplementedError
+
+    # Optional: `home_action(obs, home_pos, home_quat, hand_q) -> Action`, called every tick while homing. Without it
+    # policy_node sends arm.home and the neutral hand directly.

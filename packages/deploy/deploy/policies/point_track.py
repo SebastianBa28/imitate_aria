@@ -39,6 +39,7 @@ class PointTrackPolicy(Policy):
             raise ValueError("PointTrackPolicy needs the arm pose (policy.uses_arm: true): keypoints are in the robot frame")
         self.k = int(mc.get("keypoints", 8))
         self.t_in = int(mc.get("t_in", 10))
+        self.t_out = int(mc.get("t_out", 30))
         self.n_obj = int(mc.get("n_obj_points", 500))
         self.seed = int(mc.get("seed", 0))
         frame = mc.get("frame", "robot")
@@ -125,4 +126,21 @@ class PointTrackPolicy(Policy):
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3), "obj_tracked": n_valid, "infer_ms": infer_ms,
                 "chunk_spread_mm": self.ensembler.spread(tau) * 1e3,
                 "target_move_mm": float(np.linalg.norm(target[:5] - self.debug["keypoints_now"][:5], axis=1).max() * 1e3)}
+        return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None, info=info)
+
+    def home_action(self, obs, home_pos, home_quat, hand_q):
+        """policy_node's `home`, through the same path as act(): a chunk of t_out identical home keypoints (the
+        robot's keypoints at the home flange pose and hand_q) into the ensembler, then the blended target -> IK.
+        Chunks from a policy run less than chunk.window_s ago blend out; otherwise the target is home at once.
+        5-keypoint models can't move the arm: the palm is kept, like in act()."""
+        if getattr(self, "q_cmd", None) is None:
+            self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
+        kp_home = self.robot.keypoints(home_pos, home_quat, hand_q, human=self.human_scale)[:self.k]   # base frame
+        chunk = np.repeat(kp_home[None], self.t_out, axis=0)
+        self.ensembler.add(obs.t, chunk, self.dt)
+        target = self.ensembler.query(obs.t + self.lookahead)
+        T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
+        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm)
+        self.q_cmd = q
+        info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3)}
         return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None, info=info)

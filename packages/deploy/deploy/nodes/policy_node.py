@@ -7,6 +7,10 @@ While running or previewing, every tick is published on POLICY_DEBUG (JSON: the 
 the flange command after the workspace clip, its step from the measured flange; publish_debug).
 Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
 clipped to arm.workspace. There is no step or lead limit: a far target is sent in one command.
+home: with a policy that has home_action (PointTrackPolicy) every tick pushes a chunk of t_out identical home
+keypoints (arm.home flange pose + neutral hand) into the policy's ensembler and sends the blended, retargeted
+target; otherwise arm.home and the neutral hand go out directly. Reached = arm within 5 mm of arm.home and the hand
+within 2 deg of its command.
 Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
 than ARM_FRAME. Stale observations (older than *.stale_s; object
 points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
@@ -194,9 +198,19 @@ class PolicyNode(Node):
             hand_t, arm_t = action.hand_q, (None if action.arm_pos is None else (action.arm_pos, action.arm_quat))
             info = {f"policy.{k}": float(v) for k, v in action.info.items()}
             self.steps += 1
-        else:  # homing
-            hand_t = hand.NEUTRAL_RAD
-            arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
+        else:  # homing: through the policy's chunk path if it has one (PointTrackPolicy.home_action), else direct
+            homer = getattr(self.policy, "home_action", None)
+            if homer is not None and self.home is not None and self.uses_arm:
+                try:
+                    action = homer(self.observation(), self.home[:3], self.home[3:], hand.NEUTRAL_RAD)
+                except Exception as e:
+                    return self.fault(f"policy home error: {e!r}")
+                hand_t = action.hand_q
+                arm_t = None if action.arm_pos is None else (action.arm_pos, action.arm_quat)
+                info = {f"policy.{k}": float(v) for k, v in action.info.items()}
+            else:
+                hand_t = hand.NEUTRAL_RAD
+                arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
 
         hand_clip = arm_clip = 0.0
         if hand_t is not None:
@@ -225,8 +239,9 @@ class PolicyNode(Node):
             self.arm_cmd_pub.publish(arm_msg)
 
         if self.status == "homing":
-            done_hand = np.max(np.abs(self.hand_q - hand.NEUTRAL_RAD)) < np.deg2rad(2)
-            done_arm = arm_t is None or np.linalg.norm(self.arm[0] - arm_t[0]) < 0.005
+            # reached = the hand at its commanded pose (via IK it can differ slightly from NEUTRAL) and the arm at home
+            done_hand = np.max(np.abs(self.hand_q - self.last_hand)) < np.deg2rad(2)
+            done_arm = arm_t is None or self.home is None or np.linalg.norm(self.arm[0] - self.home[:3]) < 0.005
             if done_hand and done_arm:
                 self.status, self.message = "idle", "home: reached"
                 self.get_logger().info(self.message)
