@@ -90,6 +90,29 @@ class OrcaHand:
         J = np.stack([np.cross(a, p - o) for a, o in zip(axes, origins)], axis=1)
         return p, J
 
+    def finger_points_jac(self, finger, qf):
+        """Like finger_points, but for this finger's joints qf: (n, 3) points and their Jacobians (n, 3, len(qf))
+        (a point moves only with the joints before it)."""
+        T = np.eye(4)
+        origins, axes, pts, k = [], [], [], 0
+        for j in self.chain[finger]:
+            T = T @ j.origin
+            pts.append(T[:3, 3].copy())
+            if j.type == "revolute":
+                origins.append(T[:3, 3].copy())
+                axes.append(T[:3, :3] @ j.axis)
+                R = np.eye(4)
+                R[:3, :3] = _axis_angle_matrix(j.axis, qf[k])
+                T = T @ R
+                k += 1
+        pts = np.array(pts)
+        J = np.zeros((len(pts), 3, len(qf)))
+        for n, p in enumerate(pts):
+            before = sum(1 for j in self.chain[finger][:n] if j.type == "revolute")
+            for m in range(before):
+                J[n, :, m] = np.cross(axes[m], p - origins[m])
+        return pts, J
+
     def finger_points(self, finger, q):
         """(n, 3) positions along one finger in the base frame for joint vector q (17,): each joint of its chain
         (where the joint sits, before its rotation), the fixed fingertip joint last."""

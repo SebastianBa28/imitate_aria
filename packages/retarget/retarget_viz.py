@@ -36,15 +36,63 @@ from imitate_common import hand  # noqa: E402
 from imitate_common.hand_points import HandScaler, transform_points  # noqa: E402
 from imitate_common.human_hand import BONES_21, keypoints8  # noqa: E402
 from imitate_common.orca_kinematics import FINGERS, ORCA_VISUALS, URDF_PATH, OrcaHand  # noqa: E402
-from imitate_common.retarget import HumanToOrca, OneEuro, RetargetStats, Weights, fit_scaler  # noqa: E402
+from imitate_common.retarget import (HumanToOrca, OneEuro, RetargetStats, ThumbCurl, ThumbPrior, Weights,  # noqa: E402
+                                     fit_scaler)
 from imitate_common.transforms import matrix_to_quat  # noqa: E402
 from imitate_common.urdf import axis_angle_matrix, load_joints  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 MESHES = REPO / "packages" / "sim" / "sim" / "assets" / "meshes" / "orca"
 DEFAULT_SCALE = HERE / "hand_scale.json"
-BASELINE_OFFSET = np.array([0.22, 0.0, 0.0])    # the baseline hand, beside the main one (palm frame, m)
+DEFAULT_THUMB_PRIOR = HERE / "thumb_prior.json"
+BASELINE_OFFSET = np.array([0.22, 0.0, 0.0])    # the first extra hand, beside the main one (palm frame, m); more
+                                                # extra hands continue in steps of it
 HUMAN_OFFSET = np.array([-0.22, 0.0, 0.0])      # the human hand's landmarks, on the other side
+
+
+METHOD_LABELS = {
+    "plain": "plain fingertip IK",
+    "none": "human ranges, no thumb prior",
+    "prior": "A: thumb data prior",
+    "penalty": "B: curl penalty",
+    "synergy": "C: curl synergy (locked)",
+    "prior+curl": "A+B: prior on base, curl penalty (50 deg)",
+    "21": "all 21 landmarks",
+}
+METHODS = list(METHOD_LABELS)
+
+
+def make_method(name, scaler, model, weights, prior):
+    """HumanToOrca for one METHOD_LABELS entry; (rt, needs the 21 landmarks)."""
+    if name == "plain":
+        return HumanToOrca(scaler, Weights.none(), human_rom=False, model=model), False
+    if name == "none":
+        return HumanToOrca(scaler, weights, model=model), False
+    if name == "prior":
+        return HumanToOrca(scaler, weights, model=model, thumb_prior=prior), False
+    if name == "penalty":
+        return HumanToOrca(scaler, weights, model=model, thumb_curl=ThumbCurl("pull", closed=(40, 40))), False
+    if name == "synergy":
+        return HumanToOrca(scaler, weights, model=model, thumb_curl=ThumbCurl("lock", closed=(30, 30))), False
+    if name == "prior+curl":
+        w = Weights(**{**weights.__dict__, "thumb_prior": 1e-3})
+        return HumanToOrca(scaler, w, model=model, thumb_prior=prior, thumb_curl=ThumbCurl("pull")), False
+    if name == "21":
+        return HumanToOrca(scaler, weights, model=model), True
+    raise ValueError(name)
+
+
+def rviz_config(n_extra):
+    """retarget_baseline.rviz with one RobotModel display per extra hand (TF prefix cmp<k>)."""
+    text = (HERE / "retarget_baseline.rviz").read_text()
+    start = text.index("    - Alpha: 0.6\n")
+    end = text.index("    - Class: rviz_default_plugins/MarkerArray")
+    block = text[start:end]
+    blocks = "".join(block.replace("/baseline/robot_description", f"/cmp{k}/robot_description")
+                     .replace('TF Prefix: "baseline"', f'TF Prefix: "cmp{k}"')
+                     .replace("Name: Baseline (plain IK)", f"Name: Hand {k + 2}") for k in range(n_extra))
+    text = text[:start] + blocks + text[end:]
+    return text.replace("Distance: 0.85", f"Distance: {0.85 + 0.25 * max(0, n_extra - 1):.2f}")
 
 
 def visual_urdf(rgba="0.92 0.92 0.9 1"):
@@ -128,9 +176,19 @@ def main():
     ap.add_argument("--scale", default=str(DEFAULT_SCALE), help="hand scale json (report.py --save-scale)")
     ap.add_argument("--fit", action="store_true", help="fit the hand scale on the first 2 s of hand data instead")
     ap.add_argument("--angles", action="store_true", help="also pull towards the 21-landmark joint angles (d)")
+    ap.add_argument("--use21", action="store_true",
+                    help="retarget with all 21 landmarks (thumb bones aimed along the human's, (e)) instead of the "
+                         "policy's 8 keypoints + the thumb prior (f)")
+    ap.add_argument("--thumb-prior", default=str(DEFAULT_THUMB_PRIOR), help="thumb_prior.py output; '' = none")
     ap.add_argument("--no-filter", action="store_true", help="no one-euro filter on the landmarks")
-    ap.add_argument("--baseline", action="store_true", help="also show the plain fingertip IK, beside")
+    ap.add_argument("--baseline", nargs="?", const="plain", choices=list(METHODS),
+                    help="also show a second hand, beside (grey); default plain (the old fingertip IK)")
+    ap.add_argument("--compare", nargs="+", choices=list(METHODS), metavar="METHOD",
+                    help="one hand per method, side by side, the first as the main one: " + ", ".join(
+                        f"{k} ({v})" for k, v in METHOD_LABELS.items()))
     ap.add_argument("--no-rviz", action="store_true", help="don't start rviz2 (e.g. it is already open)")
+    ap.add_argument("--record", help="save the raw landmarks to this .npz on exit (replay with --npz; "
+                                     "thumb_prior.py and report-style scripts read it too)")
     a = ap.parse_args()
 
     os.environ.setdefault("ROS_DOMAIN_ID", "43")
@@ -149,8 +207,15 @@ def main():
     joints = load_joints(URDF_PATH)
     scaler = None if a.fit else load_scaler(a.scale)
     weights = Weights() if a.angles else Weights(angles=0.0)
-    rt = HumanToOrca(scaler, weights, model=model) if scaler else None
-    base_rt = None
+    prior = ThumbPrior.load(a.thumb_prior) if a.thumb_prior and Path(a.thumb_prior).exists() else None
+    names = a.compare or [("21" if a.use21 or a.angles else "prior+curl")] + ([a.baseline] if a.baseline else [])
+    extra_names = names[1:]
+
+    def make_all(scaler):
+        out = [make_method(n, scaler, model, weights, prior) for n in names]
+        return out[0], out[1:]
+
+    (rt, use21), extras = make_all(scaler) if scaler else ((None, False), [])
     stats = RetargetStats()
     filt = None if a.no_filter else OneEuro()
 
@@ -159,9 +224,10 @@ def main():
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     desc = visual_urdf()
     node.create_publisher(String, "/robot_description", latched).publish(String(data=desc))
-    if a.baseline:
-        node.create_publisher(String, "/baseline/robot_description", latched).publish(
-            String(data=visual_urdf("0.55 0.55 0.6 1")))
+    greys = ["0.55 0.55 0.6 1", "0.45 0.6 0.85 1", "0.85 0.6 0.45 1", "0.6 0.8 0.55 1", "0.8 0.55 0.8 1"]
+    for k in range(len(extra_names)):
+        node.create_publisher(String, f"/cmp{k}/robot_description", latched).publish(
+            String(data=visual_urdf(greys[k % len(greys)])))
     pub_js = node.create_publisher(JointState, "/joint_states", 10)
     pub_mk = node.create_publisher(MarkerArray, "/retarget/markers", 10)
     tf = TransformBroadcaster(node)
@@ -186,12 +252,16 @@ def main():
             out.append(tf_msg(prefix + j.parent, prefix + j.child, T, stamp))
         return out
 
-    if a.baseline:   # palm -> baseline/hand_root, so the baseline palm sits BASELINE_OFFSET from the main one
-        T_root_palm = model.transform("hand_root", "palm", np.zeros(hand.NUM_JOINTS))
+    # palm -> cmp<k>/hand_root, so extra hand k's palm sits (k + 1) * BASELINE_OFFSET from the main one
+    T_root_palm = model.transform("hand_root", "palm", np.zeros(hand.NUM_JOINTS))
+    statics = []
+    for k in range(len(extra_names)):
         T = np.eye(4)
-        T[:3, 3] = BASELINE_OFFSET
-        static_tf.sendTransform(tf_msg("palm", "baseline/hand_root", T @ np.linalg.inv(T_root_palm),
-                                       node.get_clock().now().to_msg()))
+        T[:3, 3] = (k + 1) * BASELINE_OFFSET
+        statics.append(tf_msg("palm", f"cmp{k}/hand_root", T @ np.linalg.inv(T_root_palm),
+                              node.get_clock().now().to_msg()))
+    if statics:
+        static_tf.sendTransform(statics)
 
     def color(r, g, b, alpha=1.0):
         return ColorRGBA(r=float(r), g=float(g), b=float(b), a=float(alpha))
@@ -205,14 +275,14 @@ def main():
         m.points = [Point(x=float(p[0]), y=float(p[1]), z=float(p[2])) for p in (pts if pts is not None else [])]
         return m
 
-    def publish(res, lm_palm, base_res, hz, lost):
+    def publish(res, lm_palm, extra_res, hz, lost):
         stamp = node.get_clock().now().to_msg()
         js = JointState()
         js.header.stamp, js.name, js.position = stamp, list(hand.JOINT_NAMES), [float(v) for v in res.q]
         pub_js.publish(js)
         tfs = joint_tfs(res.q, stamp)
-        if base_res is not None:
-            tfs += joint_tfs(base_res.q, stamp, "baseline/")
+        for k, r in enumerate(extra_res):
+            tfs += joint_tfs(r.q, stamp, f"cmp{k}/")
         tf.sendTransform(tfs)
 
         ms = MarkerArray()
@@ -232,22 +302,32 @@ def main():
         txt.text = (("TRACKING LOST  " if lost else "") + f"{hz:4.1f} Hz  tip err mm: {err}\n"
                     + ("at limit: " + ", ".join(limits) if limits else "no joint at a limit"))
         ms.markers.append(txt)
-        if base_res is not None:
-            t2 = marker(4, Marker.TEXT_VIEW_FACING, 0.012, color(0.7, 0.7, 0.7))
-            t2.pose.position.x, t2.pose.position.z = float(BASELINE_OFFSET[0]), 0.23
-            t2.text = "baseline: plain fingertip IK"
+        tm = marker(4, Marker.TEXT_VIEW_FACING, 0.012, color(1, 1, 1))
+        tm.pose.position.z = 0.21
+        tm.text = METHOD_LABELS[names[0]]
+        ms.markers.append(tm)
+        for k, r in enumerate(extra_res):
+            t2 = marker(10 + k, Marker.TEXT_VIEW_FACING, 0.012, color(0.8, 0.8, 0.8))
+            t2.pose.position.x, t2.pose.position.z = float((k + 1) * BASELINE_OFFSET[0]), 0.21
+            err = " ".join(f"{f[0].upper()}{1000 * e:.0f}" for f, e in zip(FINGERS, r.tip_error))
+            lim = [hand.JOINT_NAMES[i] for i in np.flatnonzero(r.at_limit) if hand.JOINT_NAMES[i].startswith("thumb")]
+            t2.text = f"{METHOD_LABELS[extra_names[k]]}\nerr mm: {err}" + (f"\nlimit: {', '.join(lim)}" if lim else "")
             ms.markers.append(t2)
         pub_mk.publish(ms)
 
     rviz = None
     if not a.no_rviz:
-        rviz = subprocess.Popen(["rviz2", "-d", str(HERE / ("retarget_baseline.rviz" if a.baseline else "retarget.rviz"))],
-                                start_new_session=True)
+        cfg = HERE / "retarget.rviz"
+        if extra_names:
+            import tempfile
+            cfg = Path(tempfile.mkstemp(suffix=".rviz")[1])
+            cfg.write_text(rviz_config(len(extra_names)))
+        rviz = subprocess.Popen(["rviz2", "-d", str(cfg)], start_new_session=True)
 
     samples, stop = queue.Queue(), threading.Event()
     th = threading.Thread(target=reader, args=(a, samples, stop), daemon=True)
     th.start()
-    fit_buf, last, times = [], None, []
+    fit_buf, last, times, rec = [], None, [], []
     node.get_logger().info(f"domain {os.environ['ROS_DOMAIN_ID']}, waiting for hand data")
     signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
     try:
@@ -268,6 +348,8 @@ def main():
                     break
                 s = nxt
             t, lm = s
+            if a.record:
+                rec.append((t, np.full((21, 3), np.nan) if lm is None else lm.copy()))
             if lm is not None and filt is not None:
                 lm = filt(lm, t)
             if rt is None:                  # --fit: collect 2 s of hands first
@@ -276,29 +358,27 @@ def main():
                 if len(fit_buf) >= 40:
                     scaler = fit_scaler(np.array(fit_buf), model)
                     node.get_logger().info(f"fitted hand scale: palm {scaler.s_palm:.3f}, fingers {scaler.s_finger.round(3)}")
-                    rt = HumanToOrca(scaler, weights, model=model)
+                    (rt, use21), extras = make_all(scaler)
                 continue
-            if a.baseline and base_rt is None:
-                base_rt = HumanToOrca(rt.scaler, Weights(0, 0, 0, 0, 0, 0, 0), human_rom=False, model=model)
             lost = lm is None
             if lost:
                 if last is None:
                     continue
-                res, lm_palm, base_res = last  # hold the last pose
+                res, lm_palm, extra_res = last  # hold the last pose
                 if filt is not None:
                     filt.x = None
             else:
                 try:
-                    res = rt(keypoints8(lm), lm if a.angles else None)
+                    res = rt(keypoints8(lm), lm if use21 else None)
                 except ValueError:
                     continue
                 lm_palm = transform_points(np.linalg.inv(res.T_ref_palm), lm)
-                base_res = base_rt(keypoints8(lm)) if base_rt else None
+                extra_res = [x(keypoints8(lm), lm if u21 else None) for x, u21 in extras]
                 stats.add(res, scale=rt.scaler.s_finger)
-                last = (res, lm_palm, base_res)
+                last = (res, lm_palm, extra_res)
             now = time.monotonic()
             times = [x for x in times if now - x < 1.0] + [now]
-            publish(res, lm_palm, base_res, len(times), lost)
+            publish(res, lm_palm, extra_res, len(times), lost)
             rclpy.spin_once(node, timeout_sec=0)
     except KeyboardInterrupt:
         pass
@@ -310,6 +390,11 @@ def main():
                 os.killpg(p.pid, signal.SIGINT)
         if stats.err:
             print(json.dumps(stats.summary(), indent=1))
+        if a.record and rec:
+            t = np.array([r[0] for r in rec])
+            np.savez_compressed(a.record, t=t - t[0], landmarks=np.array([r[1] for r in rec]),
+                                conf=np.isfinite(np.array([r[1][0, 0] for r in rec])).astype(float))
+            print(f"recorded {len(rec)} samples to {a.record}", file=sys.stderr)
         node.destroy_node()
         rclpy.try_shutdown()
 

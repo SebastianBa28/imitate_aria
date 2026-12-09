@@ -4,7 +4,8 @@ from imitate_common import hand
 from imitate_common.hand_points import HandScaler, orca_keypoints
 from imitate_common.human_hand import ANGLE_JOINTS, AngleMap, CHAINS_21, finger_lengths
 from imitate_common.orca_kinematics import FINGERS, OrcaHand
-from imitate_common.retarget import (HUMAN_LOWER_RAD, HUMAN_UPPER_RAD, REST_RAD, HumanToOrca, OneEuro, Weights,
+from imitate_common.hand_ik import HandIK
+from imitate_common.retarget import (HUMAN_LOWER_RAD, HUMAN_UPPER_RAD, REST_RAD, HumanToOrca, OneEuro, ThumbPrior, Weights,
                                      fit_scaler, orca_to_human)
 
 MODEL = OrcaHand()
@@ -107,3 +108,29 @@ def test_one_euro_passes_constants_and_smooths_noise():
     assert np.std(np.array(out[30:]) - 1) < 0.002
     f2 = OneEuro()
     assert np.allclose([f2(x, t / 30) for t in range(5)][-1], x)
+
+
+def test_thumb_bone_targets_aim_the_bones():
+    """HandIK bone targets (e) turn the thumb's spare joint while the tip stays on target."""
+    model = OrcaHand()
+    ik = HandIK(model, restart_tol=0.01)
+    q0 = hand.NEUTRAL_RAD.copy()
+    q_goal = q0.copy()
+    for j, v in (("thumb_cmc", -0.3), ("thumb_mcp", 0.6), ("thumb_dip", 0.2)):
+        q_goal[hand.JOINT_NAMES.index(j)] = v
+    tips = model.fingertips(q_goal)
+    P = model.finger_points("thumb", q_goal)
+    aux = {"thumb": [((2, 3), P[3] - P[2], 1.0), ((3, 4), P[4] - P[3], 1.0)]}
+    res = ik.solve(tips, q_start=q0, aux=aux)
+    Q = model.finger_points("thumb", res.q)
+    assert res.error[0] < 1e-3
+    assert np.linalg.norm((Q[3] - Q[2]) - (P[3] - P[2])) < 2e-3
+
+
+def test_thumb_prior_reproduces_its_samples():
+    tips = np.array([[0.0, 0.0, 0.1], [0.05, 0.0, 0.1]])
+    q = np.array([[0.1, 0.2, 0.3, 0.4], [-0.1, 0.0, 0.5, 0.1]])
+    prior = ThumbPrior(tips, q, bandwidth=0.005)
+    qp, conf = prior(tips[1])
+    assert np.allclose(qp, q[1], atol=1e-6) and conf == 1.0
+    assert prior(np.array([1.0, 1.0, 1.0]))[1] < 1e-6

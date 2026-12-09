@@ -50,14 +50,18 @@ class HandIK:
         self.seeds = [np.clip(np.zeros(hand.NUM_JOINTS), self.lower, self.upper),
                       np.clip(hand.NEUTRAL_RAD, self.lower, self.upper), mid]
 
-    def solve(self, targets, q_start=None, lock=None, wrist_q=None, q_ref=None, posture_weight=None):
+    def solve(self, targets, q_start=None, lock=None, wrist_q=None, q_ref=None, posture_weight=None, aux=None):
         """targets: (5, 3) fingertip positions in the palm frame, FINGERS order; a NaN row keeps that finger at
         q_start. q_start: (17,) warm start, default hand.NEUTRAL_RAD. lock: {joint index: angle (rad)} joints set
         from elsewhere (clamped to the ROMs) and not solved; the finger's other joints reach its target around
         them (teleop sets the thumb IP from the operator's own IP angle this way). wrist_q: the ORCA wrist angle for
         this call (rad, clamped to its ROM), default self.wrist_q; fingertip targets are in the palm frame, so it
         does not change the finger solution. q_ref, posture_weight: for this call only, the posture the joints are
-        pulled towards (default q_start) and the pull's weight (default self.posture_weight)."""
+        pulled towards (default q_start) and the pull's weight (default self.posture_weight). aux: {finger:
+        [(point, target (3,), weight), ...]} extra targets along a finger, each adding weight * |p - target|^2 to
+        that finger's cost: point = an index into OrcaHand.finger_points, or a pair (a, b) for the vector p_b - p_a
+        (a bone; retarget.py aims the thumb's bones along the human's); a NaN target is skipped. The returned error
+        is the tip's."""
         targets = np.asarray(targets, dtype=np.float64)
         if targets.shape != (len(FINGERS), 3):
             raise ValueError(f"targets must be (5, 3), got {targets.shape}")
@@ -77,9 +81,11 @@ class HandIK:
             idx = self.model.finger_idx[f]
             lo, hi = lower[idx], upper[idx]
             w, r = weight[idx], q_ref[idx]
-            qf, err, n = self._solve_finger(f, targets[i], q[idx], lo, hi, w, r)
+            ax = [(k, np.asarray(t, dtype=np.float64), float(wk)) for k, t, wk in (aux or {}).get(f, ())
+                  if wk > 0 and np.all(np.isfinite(t))]
+            qf, err, n = self._solve_finger(f, targets[i], q[idx], lo, hi, w, r, ax)
             for seed in self.seeds if err > self.restart_tol else ():
-                qs, es, ns = self._solve_finger(f, targets[i], np.clip(seed[idx], lo, hi), lo, hi, w, r)
+                qs, es, ns = self._solve_finger(f, targets[i], np.clip(seed[idx], lo, hi), lo, hi, w, r, ax)
                 n += ns
                 if es < err:
                     qf, err = qs, es
@@ -113,15 +119,27 @@ class HandIK:
                 return np.zeros(len(q))
         return dq
 
-    def _solve_finger(self, finger, target, q0, lo, hi, w, q_ref=None):
+    def _solve_finger(self, finger, target, q0, lo, hi, w, q_ref=None, aux=()):
         q = q0.copy()
         q_ref = q0 if q_ref is None else q_ref
         for it in range(1, self.max_iters + 1):
-            p, J = self.model.finger_fk(finger, q, jacobian=True)
-            e = target - p
-            if np.linalg.norm(e) < self.tol:
-                return q, float(np.linalg.norm(e)), it - 1
-            q_new = np.clip(q + self._step(J, e, q, lo, hi, q_ref, w), lo, hi)
+            if aux:
+                pts, Jp = self.model.finger_points_jac(finger, q)
+                p, J = pts[-1], Jp[-1]
+                e = target - p
+                es, Js = [e], [J]
+                for k, t, wk in aux:
+                    a, b = (None, k) if np.isscalar(k) else k
+                    es.append(np.sqrt(wk) * (t - pts[b] + (0 if a is None else pts[a])))
+                    Js.append(np.sqrt(wk) * (Jp[b] - (0 if a is None else Jp[a])))
+                e_all, J_all = np.concatenate(es), np.concatenate(Js)
+            else:
+                p, J = self.model.finger_fk(finger, q, jacobian=True)
+                e = e_all = target - p
+                J_all = J
+                if np.linalg.norm(e) < self.tol:
+                    return q, float(np.linalg.norm(e)), it - 1
+            q_new = np.clip(q + self._step(J_all, e_all, q, lo, hi, q_ref, w), lo, hi)
             step = np.max(np.abs(q_new - q))
             q = q_new
             if step < 1e-6:

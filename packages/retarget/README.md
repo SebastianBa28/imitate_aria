@@ -18,10 +18,13 @@ This folder has the tools:
 | `retarget_viz.py` | `micromamba run -n ros_env python …` | live/replay → retarget → ORCA in RViz (domain 43, refuses 7) |
 | `report.py` | `uv run python …` | fingertip error, joint limits, naturalness on recordings |
 | `hand_scale.json` | | the operator's fitted hand scale (default for `retarget_viz.py`) |
+| `thumb_prior.py` | `uv run python …` | builds `thumb_prior.json` (the thumb lookup, below) from recordings with 21 landmarks; `--eval` checks it |
+| `thumb_prior.json` | | tip target → thumb posture, from the Nov 20 demos, `ziad_batch` and two live sessions (Dec 9) |
 
 ```bash
 # from the repo root
 micromamba run -n ros_env python packages/retarget/retarget_viz.py --live                       # glasses on
+micromamba run -n ros_env python packages/retarget/retarget_viz.py --live --compare prior+curl penalty synergy --record raw_data/retarget/x.npz
 micromamba run -n ros_env python packages/retarget/retarget_viz.py --vrs raw_data/demo.vrs --loop --baseline
 uv run python packages/retarget/report.py raw_data/*.vrs --save-scale packages/retarget/hand_scale.json
 ```
@@ -46,6 +49,37 @@ first 2 s (another person's hand). Closing RViz stops everything; Ctrl-C prints 
    (smoothness), and optionally towards the human's measured angles (d).
 
 Only (d) needs the 21 landmarks; the deploy path (policy output = 8 keypoints) uses 1–4.
+
+## The thumb (Dec 9)
+
+The ORCA thumb has 4 joints for a 3-D tip, so the tip alone leaves its posture open. Two findings:
+
+- **Aria's thumb skeleton is nearly flat**: MCP 8–18°, IP ~10° flexed wherever the tip is, in every recording. Aria
+  also fits one fixed hand skeleton (palm 83.5 mm, identical finger lengths in the Nov 20 demos, `ziad_batch` and the
+  54 HF episodes), so `hand_scale.json` fits everyone; only postures differ.
+- Copying the human thumb (aiming the ORCA's phalanges along landmarks 6 → 7 → 0, `Weights.thumb_bones`, used
+  whenever 21 landmarks are given) keeps `thumb_cmc` off its −45° stop but gives a flat thumb, which presses its pad
+  flat on a cube. Matching joint *positions* instead fails (the ORCA's thumb proportions differ).
+
+What runs on 8 keypoints (`retarget_viz.py` default, method `prior+curl` = "A+B"):
+`HumanToOrca(scaler, Weights(thumb_prior=1e-3), thumb_prior=ThumbPrior.load(...), thumb_curl=ThumbCurl())`:
+the lookup (`ThumbPrior`, Gaussian-kernel average over recorded tip targets) holds `thumb_cmc`/`thumb_abd`, and
+`ThumbCurl` pulls `thumb_mcp`/`thumb_dip` towards 50° as the tip moves in front of the palm (opposition = tip y from
+55 to 85 mm). `thumb_abd`'s range is the ORCA's full −18..55° (−10 stopped a grasping thumb in 7 % of live frames).
+
+Yannick's 54 HF episodes (3036 frames), thumb only:
+
+| method (`--compare` name) | tip error p50 / p90 | curl when opposing (mcp / dip) | `thumb_cmc` at −45° |
+|---|---|---|---|
+| no prior (`none`) | 0.7 / 4.7 mm | 10° / 8° | 25 % |
+| A: data lookup only (`prior`) | 2.2 / 5.4 mm | 19° / 1° (flat) | 13 % |
+| B: curl penalty only (`penalty`, 40°) | 5.5 / 9.2 mm | 30° / 30° | 31 % |
+| C: curl locked, base reaches the tip (`synergy`, 30°) | 6.5 / 16.8 mm | 30° / 29° (locked) | 24 % |
+| **A+B** (`prior+curl`) | 5.8 / 10.4 mm | 30° / 34° | 4 % |
+
+A curled thumb is shorter than Aria's flat one, so it can't reach the policy's thumb target exactly: B swings the
+base onto its stop to try, C misses; A+B keeps the base and accepts ~6 mm. `ThumbCurl.closed` trades curl for tip
+error (40°: 24/28° curl, 5.0 mm).
 
 ## Report (6 Aria demos, Nov 20, 1636 frames with a right hand)
 
@@ -73,6 +107,7 @@ the pulls matter where the tip can't be reached (fists), for the thumb's spare j
 
 ## Not done / open
 
+- The thumb's curl is imposed (Aria doesn't see it); check it on the real hand grasping the cube.
 - `--live` is written against Meta's `device_streaming.py` sample but not tried with the glasses yet.
 - The deploy side (`RobotHand`, sim keypoint sites, `PalmTriangleHand`) still uses the old `HandScaler` anchoring and
   knuckles that move with abduction (`orca_keypoints(palm_fixed_knuckles=False)`). Switching them to

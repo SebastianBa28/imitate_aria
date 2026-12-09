@@ -95,7 +95,7 @@ def main():
         Path(a.save_scale).write_text(json.dumps(scale, indent=1) + "\n")
 
     configs = {
-        "baseline": (HumanToOrca(scaler, Weights(0, 0, 0, 0, 0, 0, 0), human_rom=False), False),
+        "baseline": (HumanToOrca(scaler, Weights.none(), human_rom=False), False),
         "human": (HumanToOrca(scaler), False),
         "human+21": (HumanToOrca(scaler), True),
     }
