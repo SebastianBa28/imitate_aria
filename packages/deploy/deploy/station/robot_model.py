@@ -172,20 +172,32 @@ def load_meshes(path=MESHES_PATH):
     return out
 
 
+def load_stl(path, scale=1.0):
+    """Binary STL -> (positions (3F, 3) f32, normals (3F, 3) f32, faces (F, 3) int32): every triangle gets its own
+    three vertices and its face normal, so CAD edges stay sharp when shaded (no smoothing across them)."""
+    data = Path(path).read_bytes()
+    n = int(np.frombuffer(data, np.uint32, 1, 80)[0])
+    rec = np.frombuffer(data, dtype=[("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")], count=n, offset=84)
+    tri = rec["v"].astype(np.float32) * np.float32(scale)
+    nrm = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    return tri.reshape(-1, 3), np.repeat(nrm, 3, axis=0).astype(np.float32), np.arange(3 * n, dtype=np.int32).reshape(-1, 3)
+
+
 def load_bracket(conf):
-    """(positions (V, 3) f32, normals (V, 3) f32, faces (F, 3) int32, T_flange_bracket (4, 4)) for station.yaml
-    arm.bracket (a mount between the flange and the ORCA, drawn by the GUI), or None without one."""
+    """(positions, normals, faces, T_flange_bracket (4, 4)) for station.yaml arm.bracket (the mount between the flange
+    and the ORCA, drawn in the Robot 3D view), or None without one. mesh: a binary STL in `mesh_scale` units (mm: 0.001)."""
     bc = (conf.get("arm") or {}).get("bracket")
     if not bc:
         return None
     from deploy import config as cfg
     from kinematics.urdf import rpy_matrix
-    d = np.load(cfg.resolve(bc["mesh"]))
+    p, nrm, f = load_stl(cfg.resolve(bc["mesh"]), float(bc.get("mesh_scale", 0.001)))
     v = np.asarray(bc["T_flange_bracket"], dtype=np.float64)
     T = np.eye(4)
     T[:3, :3] = rpy_matrix(*np.deg2rad(v[3:]))
     T[:3, 3] = v[:3]
-    return d["V"].astype(np.float32), d["N"].astype(np.float32), d["F"].astype(np.int32), T
+    return p, nrm, f, T
 
 
 def for_context(ctx):

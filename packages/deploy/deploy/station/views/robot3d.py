@@ -289,7 +289,7 @@ class Robot3DDock(StationCard):
             if b is not None:
                 p, n, f, self.T_flange_bracket = b
                 md = gl.MeshData(vertexes=p, faces=f, vertexColors=np.tile([[0.86, 0.86, 0.84, 1.0]], (len(p), 1)))
-                md._vertexNormals = n
+                md._vertexNormals = n          # face normals per vertex (load_stl): flat, sharp CAD edges
                 self.bracket = gl.GLMeshItem(meshdata=md, smooth=True, shader=LAMBERT, glOptions="opaque")
                 self.bracket.setVisible(False)
                 v.addItem(self.bracket)
