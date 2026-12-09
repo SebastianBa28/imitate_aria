@@ -27,6 +27,9 @@ opencv = "*"
 fastapi-core = "<0.165.1"      # 0.165.2 imports conda-forge opentelemetry.logs, which is broken (Dec 2026); not `fastapi` (adds CLI + OpenTelemetry)
 uvicorn = ">=0.34.2,<0.35"   # orca_core 0.5.2 (hw) requires this range; default and hw share a solve group
 websockets = "*"
+pyside6 = "*"                   # native station GUI (deploy/station/app.py)
+pyqtgraph = "*"
+pyopengl = "*"
 
 [pypi-dependencies]
 imitate-kinematics = { path = "../kinematics", editable = true }

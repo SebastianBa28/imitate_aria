@@ -1,9 +1,9 @@
 """Starts the whole robot station with one command: ORCA hand, the OAK cameras (station.yaml cameras.use),
-the object tracker, the policy node and the dashboard.
+the object tracker, the policy node and the station GUI (deploy/station/app.py).
 The Franka controller runs on its own machine (the NUC).
 
     ros2 launch launch/robot.launch.py
-Options: station:=false (no dashboard server), policy:=false, calibrate:=true (the hand's fingers sweep
+Options: station:=false (no GUI), policy:=false, calibrate:=true (the hand's fingers sweep
 their full range), tracker:=true|false (object tracker; default: station.yaml vision.enabled; needs the pixi
 `station` env). Run from packages/deploy/ (the pixi tasks do).
 """
@@ -34,7 +34,8 @@ def setup(context):
     comps = components(conf, calibrate=get("calibrate") == "true", policy=get("policy") == "true", tracker=tracker == "true")
     nodes = [process(c.argv(), c.label) for c in comps]
     if get("station") == "true":
-        nodes.append(process([sys.executable, "-m", "deploy.station.server"], "station"))
+        # the GUI (not required: closing its window leaves the nodes running)
+        nodes.append(process([sys.executable, "-m", "deploy.station.app"], "station"))
     return nodes
 
 

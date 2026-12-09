@@ -99,6 +99,7 @@ policy:
   chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.1}                    # chunk blending (deploy/policies/chunking.py)
 
 station:
+  gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate
   host: 127.0.0.1                   # 0.0.0.0 to open the dashboard from another machine (no login!)
   port: 8000
   stream_hz: 30

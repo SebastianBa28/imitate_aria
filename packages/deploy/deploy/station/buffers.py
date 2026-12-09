@@ -52,6 +52,18 @@ class Series:
         with self._lock:
             return (self._t[-1], self._v[-1].copy()) if self._t else (None, None)
 
+    def window(self, t_from=float("-inf")):
+        """Samples with t >= t_from as numpy arrays: t (N,), v (N, width); NaN = missing. For the GUI."""
+        with self._lock:
+            ts = list(self._t)
+            start = len(ts)
+            while start > 0 and ts[start - 1] >= t_from:
+                start -= 1
+            vs = list(self._v)[start:]
+        t = np.asarray(ts[start:], dtype=np.float64)
+        v = np.vstack(vs) if vs else np.empty((0, self.width))
+        return t, v
+
 
 def _json_row(v):
     # JSON has no NaN: send null
@@ -77,6 +89,24 @@ class SeriesStore:
             with self._lock:
                 s = self.series.setdefault(name, Series(1, self.history_s, [name.rsplit(".", 1)[-1]]))
         s.add(t, values)
+
+    def get(self, name):
+        """The Series or None."""
+        return self.series.get(name)
+
+    def names(self):
+        with self._lock:
+            return list(self.series)
+
+    def last(self, name):
+        """(t, values) of the newest sample of `name`, or (None, None)."""
+        s = self.series.get(name)
+        return s.last() if s is not None else (None, None)
+
+    def window(self, name, t_from=float("-inf")):
+        """(t (N,), v (N, width)) since t_from, empty arrays if the series doesn't exist."""
+        s = self.series.get(name)
+        return s.window(t_from) if s is not None else (np.empty(0), np.empty((0, 1)))
 
     def describe(self):
         with self._lock:

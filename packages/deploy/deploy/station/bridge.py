@@ -12,7 +12,7 @@ from sensor_msgs.msg import Image, JointState, PointCloud2
 from std_msgs.msg import String
 from std_srvs.srv import SetBool
 
-from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, pose_from_msg
+from deploy.ros_util import LATCHED_QOS, SENSOR_QOS, points_from_msg, pose_from_msg, stamp_to_sec
 from kinematics import contract, hand
 
 POLICY_COMMANDS = ("start", "preview", "stop", "reset", "home")
@@ -57,6 +57,7 @@ class StationBridge(Node):
 
         self.policy_state = {}
         self.tracker_state = {}
+        self.objects = None   # latest OBJECT_POINTS: (t received, stamp s, xyz (N, 3) base frame NaN = lost, obj_id (N,))
         self.channels = [f"{cam}.{kind}" for cam in self.cameras for kind in ("color", "depth")]
         self.camera = {ch: None for ch in self.channels}   # channel -> (msg, seq)
         self._seq = {ch: 0 for ch in self.channels}
@@ -73,7 +74,7 @@ class StationBridge(Node):
         self.create_subscription(String, contract.POLICY_METRICS, self.on_metrics, 10)
         self.create_subscription(String, contract.TRACKER_METRICS, self.on_tracker_metrics, 10)
         self.create_subscription(String, contract.TRACKER_STATE, self.on_tracker_state, LATCHED_QOS)
-        self.create_subscription(PointCloud2, contract.OBJECT_POINTS, lambda m: self.health.tick(contract.OBJECT_POINTS), 5)
+        self.create_subscription(PointCloud2, contract.OBJECT_POINTS, self.on_objects, 5)
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
         for cam in self.cameras:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
@@ -179,6 +180,18 @@ class StationBridge(Node):
             self.events.add(level, "policy", state["message"])
         elif old and state.get("status") != old.get("status"):
             self.events.add("info", "policy", str(state.get("status")))
+
+    def on_objects(self, msg):
+        t = time.time()
+        self.health.tick(contract.OBJECT_POINTS, t)
+        xyz, obj_id = points_from_msg(msg)
+        with self._lock:
+            self.objects = (t, stamp_to_sec(msg.header.stamp), xyz, obj_id)
+
+    def latest_objects(self):
+        """(t received, stamp, xyz, obj_id) of the newest object points, or None."""
+        with self._lock:
+            return self.objects
 
     def image_to(self, channel, topic):
         def cb(msg):
