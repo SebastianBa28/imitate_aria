@@ -146,7 +146,76 @@ TARGET_COLOR = (60, 220, 100, 255)
 _HAND_LINES = [(5, 6), (6, 7), (7, 5), (5, 0), (6, 1), (6, 2), (7, 3), (7, 4)]
 
 
-@overlay("Robot keypoints")
+# full ORCA skeleton from the URDF: every joint's child-link origin, joined to its parent link's origin
+_FINGER_COLOR = {"thumb": (255, 90, 90, 255), "index": (255, 200, 0, 255), "middle": (60, 220, 90, 255),
+                 "ring": (40, 190, 255, 255), "pinky": (200, 100, 255, 255)}
+_SKELETON = None
+
+
+def _skeleton_model():
+    """(OrcaHand, joints [(parent, child, name)], T_root_mount), built once."""
+    global _SKELETON
+    if _SKELETON is None:
+        from kinematics.orca_kinematics import URDF_PATH, OrcaHand
+        from kinematics.urdf import load_joints
+        joints = load_joints(URDF_PATH)
+        T_root_mount = next(j.origin for j in joints if j.child == "mount")
+        _SKELETON = (OrcaHand(base="hand_root"), [(j.parent, j.child, j.name) for j in joints], T_root_mount)
+    return _SKELETON
+
+
+def _link_color(name):
+    for f, c in _FINGER_COLOR.items():
+        if name.startswith(f):
+            return c
+    return (255, 255, 255, 255)
+
+
+@overlay("Robot skeleton")
+def robot_skeleton(cam, data):
+    """Every joint of the mounted ORCA from its URDF (mount, forearm, tower, wrist, all finger joints and
+    fingertips, coloured per finger) from the measured arm pose + hand joints, plus the flange. Compare with the
+    real hand to check the kinematics (joint signs/zeros, wrist, hand mount)."""
+    pos, quat, q = data.get("arm_pos"), data.get("arm_quat"), data.get("hand_q")
+    if pos is None or quat is None or q is None:
+        return []
+    from kinematics.hand_points import flange_to_palm
+    from kinematics.transforms import pose_to_matrix
+    model, joints, T_root_mount = _skeleton_model()
+    q = np.nan_to_num(np.asarray(q, np.float64))
+    # T_base_root: flange pose -> mount face (arm.T_flange_mount) -> URDF root; flange_to_palm(m, w) =
+    # T_flange_mount @ inv(T_root_mount) @ T_root_palm(w), so T_flange_root = flange_to_palm(m, w) @ inv(T_root_palm(w))
+    w = q[0]
+    T_root_palm = model.transform("hand_root", "palm", q)
+    T_base_root = pose_to_matrix(pos, quat) @ flange_to_palm(data["robot_hand"].T_flange_mount, w) @ np.linalg.inv(T_root_palm)
+    origin = {"hand_root": T_base_root[:3, 3]}
+    for parent, child, _ in joints:
+        origin[child] = (T_base_root @ model.transform("hand_root", child, q))[:3, 3]
+    names = list(origin)
+    uv = dict(zip(names, project_base(cam, np.array([origin[n] for n in names]))))
+    out = []
+    flange_uv = project_base(cam, pos)[0]
+    mount_uv = uv.get("mount")
+    if mount_uv is not None:
+        out.append(Polyline(np.array([flange_uv, mount_uv]), (255, 255, 255, 200), 2.0))
+    for color in {_link_color(c) for _, c, _ in joints}:
+        segs = []
+        for parent, child, _ in joints:
+            if _link_color(child) == color and parent in uv:
+                segs += [uv[parent], uv[child], (np.nan, np.nan)]
+        if segs:
+            out.append(Polyline(np.array(segs), color, 2.0))
+    pts = np.array([uv[c] for _, c, _ in joints])
+    cols = np.array([_link_color(c) for _, c, _ in joints], np.uint8)
+    out.append(Points(pts, cols, size=6))
+    tips = [c for _, c, _ in joints if c.endswith("_fingertip")]
+    out.append(Points(np.array([uv[t] for t in tips]), np.array([_link_color(t) for t in tips], np.uint8), 10, "o"))
+    if np.isfinite(flange_uv).all():
+        out.append(Marker(flange_uv, "flange", (255, 255, 255, 255), "s", 10))
+    return out
+
+
+@overlay("Robot keypoints", default=False)
 def robot_keypoints(cam, data):
     """The mounted ORCA's 8 keypoints (tips, wrist, knuckles) from the measured arm pose + hand joints, the flange,
     and the policy's flange target (Preview / Running only)."""
