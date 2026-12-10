@@ -130,9 +130,20 @@ nodes). No linter, formatter or tests are configured.
   palm, fingers by HandIK in that frame; the arm moves); `safety.tip_floor_z` −0.005 (table ≈ −0.015 in the data);
   `carry` pre-grasp detector (`phase: approach|pregrasp|attach|carry|released` in the policy message; `attach: true`
   moves the cube points with the palm while carried, off by default); Home for 5-keypoint/player = the home pose
-  directly. GUI overlay "Policy plan" (camera card) draws `/policy/debug` `chunk`/`target`. Open: `hand_scale` is
-  identity (the spec wants human-sized fingertips; no scale given), the parity test against the training repo's
+  directly. GUI overlay "Policy plan" (camera card) draws `/policy/debug` `chunk`/`target`. `ChunkPlayer` matches
+  `palm_track.py` on `origin/retarget/human-to-orca` (5/5/3: same anchoring and cross-fade weights; that one also
+  has wait-until-reached without cross-fade and `slowdown`). Open: the parity test against the training repo's
   `metrics.load_predictor` (not on this machine), grasp/carry/release untested.
+- **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
+  that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
+  config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;
+  Aria fits one skeleton for every wearer), so the model sees human-sized fingertips. `policy.retarget.fingers:
+  human` = `kinematics/retarget.py` `HumanToOrca.solve_in_palm` (our addition: the palm from `solve_tips`' fit)
+  solves the fingers: human ranges (`HUMAN_ROM_DEG`), rest/smoothness pulls, `ThumbPrior`
+  (`config/retarget/thumb_prior.json`) + `ThumbCurl`; `plain` = HandIK alone. `HandIK` gained per-call limits,
+  posture reference and aux (bone) targets, `OrcaHand.finger_points_jac`. Not ported: `ArmHandIK` (whole-body
+  24-joint IK, the spec's option B), the 21-landmark tools. With human ranges the ORCA's own neutral pinky spread is
+  unreachable (~6 mm tip error holding neutral).
 - **FoundationPose tracker** (`vision.backend: foundationpose`, the default here; `deploy/nodes/fp_tracker_node.py` +
   ROS-free `deploy/vision/fp_tracker.py`, ported from the `foundationpose` branch's `tools/fp_live.py`): same four
   topics as the CoTracker node below, so policy_node and the GUI are unchanged. Frames from oak_node's topics (it

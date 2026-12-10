@@ -26,7 +26,7 @@ ROM_DEG = {
 }
 
 NEUTRAL_DEG = {
-    "wrist": -9.75,                     # = policy.retarget.wrist_deg: the fixed wrist angle, middle of its ROM (the policy never moves the wrist)
+    "wrist": -37.0,                     # = policy.retarget.wrist_deg: the fixed wrist angle (2026-12-10, at arm.home; the policy never moves the wrist)
     "thumb_cmc": 0, "thumb_abd": 50, "thumb_mcp": 33, "thumb_dip": 18,
     "index_abd": -14, "index_mcp": 2, "index_pip": 6,
     "middle_abd": -4, "middle_mcp": 2, "middle_pip": 4,

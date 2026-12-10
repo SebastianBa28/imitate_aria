@@ -105,3 +105,26 @@ class OrcaHand:
         """(5, 3) fingertip positions in the base frame, FINGERS order."""
         q = np.asarray(q, dtype=np.float64)
         return np.stack([self.finger_fk(f, q[self.finger_idx[f]]) for f in FINGERS])
+
+    def finger_points_jac(self, finger, qf):
+        """Like finger_points, but for this finger's joints qf: (n, 3) points and their Jacobians (n, 3, len(qf))
+        (a point moves only with the joints before it). From the retarget/human-to-orca branch (HandIK aux targets)."""
+        T = np.eye(4)
+        origins, axes, pts, k = [], [], [], 0
+        for j in self.chain[finger]:
+            T = T @ j.origin
+            pts.append(T[:3, 3].copy())
+            if j.type == "revolute":
+                origins.append(T[:3, 3].copy())
+                axes.append(T[:3, :3] @ j.axis)
+                R = np.eye(4)
+                R[:3, :3] = _axis_angle_matrix(j.axis, qf[k])
+                T = T @ R
+                k += 1
+        pts = np.array(pts)
+        J = np.zeros((len(pts), 3, len(qf)))
+        for n, p in enumerate(pts):
+            before = sum(1 for j in self.chain[finger][:n] if j.type == "revolute")
+            for m in range(before):
+                J[n, :, m] = np.cross(axes[m], p - origins[m])
+        return pts, J

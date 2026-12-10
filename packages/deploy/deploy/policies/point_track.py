@@ -21,6 +21,10 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
   command (5 fingertips) = RobotHand.solve_tips: the palm follows the fingertip targets (Kabsch fit of the hand's
                       fingertips onto them, rotation limited to retarget.tips_max_rot_deg per tick), the fingers
                       solved in that palm frame; the arm moves (deploy_fingertip_policies.md section 5, option A).
+                      retarget.fingers: human = the fingers by kinematics.retarget.HumanToOrca (from the
+                      retarget/human-to-orca branch: human ranges, rest/smoothness pulls, thumb prior + curl);
+                      plain = HandIK on the tips alone. hand_scale.file = the fitted human hand (knuckle-anchored
+                      HandScaler): the model sees human-sized fingertips, targets are scaled back to the ORCA.
   grasp phases      = policy.carry: a pre-grasp detector on the cube points (fingertip centre within
                       pregrasp_centre_m of the cube centre and >= 3 tips within pregrasp_surface_m of its surface,
                       for pregrasp_ticks ticks; as in the closed-loop tests). attach: true = from then on the cube
@@ -79,11 +83,30 @@ class PointTrackPolicy(Policy):
         self.core = core
         hs = pc.get("hand_scale") or {}
         rc = pc.get("retarget") or {}
-        scaler = HandScaler(hs.get("s_palm", 1.0), hs.get("s_finger", [1.0] * 5))
+        if hs.get("file"):        # fitted human hand (retarget branch): s_palm, s_finger, knuckles_human
+            from deploy import config as cfg
+            scaler = HandScaler.load(cfg.resolve(hs["file"]))
+        else:
+            scaler = HandScaler(hs.get("s_palm", 1.0), hs.get("s_finger", [1.0] * 5), knuckles_human=hs.get("knuckles_human"))
         self.human_scale = not scaler.identity
         self.robot = RobotHand(conf["arm"]["T_flange_mount"], scaler=scaler,
                                ik=HandIK(posture_weight=rc.get("ik_posture_weight", 0.0)),
                                wrist_q=np.deg2rad(rc.get("wrist_deg", hand.NEUTRAL_DEG["wrist"])))
+        # fingers: human = kinematics.retarget.HumanToOrca (human ranges, rest/smoothness pulls, thumb prior + curl;
+        # 5-fingertip models only); plain = HandIK on the fingertips alone
+        self.fingers = rc.get("fingers", "plain")
+        if self.fingers not in ("human", "plain"):
+            raise ValueError(f"policy.retarget.fingers {self.fingers!r}: human or plain")
+        self.h2o = None
+        if self.fingers == "human" and self.k < 8:
+            from deploy import config as cfg
+            from kinematics.retarget import HumanToOrca, ThumbCurl, ThumbPrior, Weights
+            wc = dict(rc.get("weights") or {})
+            prior = ThumbPrior.load(cfg.resolve(rc["thumb_prior"])) if rc.get("thumb_prior") else None
+            curl = ThumbCurl(**rc["thumb_curl"]) if isinstance(rc.get("thumb_curl"), dict) else \
+                (ThumbCurl() if rc.get("thumb_curl", True) else None)
+            self.h2o = HumanToOrca(scaler, Weights(**wc), human_rom=bool(rc.get("human_rom", True)),
+                                   thumb_prior=prior, thumb_curl=curl)
         rot = rc.get("tips_max_rot_deg", 5.0)
         self.tips_max_rot = None if rot is None else np.deg2rad(float(rot))
         self.tips_iters = int(rc.get("tips_iters", 2))
@@ -201,6 +224,8 @@ class PointTrackPolicy(Policy):
         self.player.reset()
         self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
         self.attached, self.pg_count, self.cube_in_palm = None, 0, None
+        if self.h2o is not None:          # smoothness starts from the measured fingers, not the last run
+            self.h2o.q_prev = np.clip(self.q_cmd, self.h2o.ik.lower, self.h2o.ik.upper)
         self.note = None
 
     def act(self, obs):
@@ -238,7 +263,8 @@ class PointTrackPolicy(Policy):
             pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, wrist_meas=wrist_meas)
         else:
             pos, quat, q, tip_err, _, rot = self.robot.solve_tips(target, self.q_cmd, T_palm, wrist_meas=wrist_meas,
-                                                                  iters=self.tips_iters, max_rot_rad=self.tips_max_rot)
+                                                                  iters=self.tips_iters, max_rot_rad=self.tips_max_rot,
+                                                                  retarget=self.h2o)
             rot_deg = float(np.degrees(rot))
         self.q_cmd = q
         self.debug = {"keypoints_now": kp_base[:self.k], "chunk": plan, "target": target,

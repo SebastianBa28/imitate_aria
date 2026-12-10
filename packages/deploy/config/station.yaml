@@ -11,9 +11,12 @@ arm:
   # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
   # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
-  # robot 2026-12-09 with the L bracket; arm joints [-15.1, -66.1, 14.2, -173.6, 3.6, 99.4, -6.6] deg (joint 4 is
-  # 2.4 deg from its -176 deg limit); ORCA wrist -9.1 deg.
-  home: [0.2079, -0.0177, 0.3763, 0.993, -0.0388, -0.0864, 0.0708]
+  # robot 2026-12-10 (L bracket); arm joints [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4] deg; ORCA wrist measured
+  # -35.0 deg (commanded policy.retarget.wrist_deg -37.0).
+  home: [0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]
+  # previous: 2026-12-10, wrist -37.0:       [0.2201, -0.1864, 0.2463, 0.928, -0.0098, -0.3687, -0.0521]
+  #           2026-12-10 16:40, wrist -37.0: [0.2972, -0.0262, 0.3674, 0.9212, -0.0078, -0.3876, 0.0323]
+  #           2026-12-09, wrist -9.1:        [0.2079, -0.0177, 0.3763, 0.993, -0.0388, -0.0864, 0.0708]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg), URDF rpy]; kinematics.hand_points.flange_to_palm.
   # 2026-12-09: 90 deg L bracket Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): the leg's OUTER face on the flange
@@ -49,7 +52,7 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
   mxid: {oak: "18443010011AAA0F00", oak_1: "19443010914B9A2E00"}
-  use: [oak_1]                      # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
+  use: [oak]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
   label: {oak: Back, oak_1: Side}   # names the dashboard shows
   # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
   # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
@@ -69,14 +72,14 @@ vision:                             # object tracker (GPU)
   backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
                                     # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
   device: cuda
-  cameras: [oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
+  cameras: [oak]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
   n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
   segment:
     dino_model: IDEA-Research/grounding-dino-base
     sam_backend: transformers       # transformers (downloads facebook/sam2.1-hiera-large once) | ultralytics (uv env)
     sam_model: facebook/sam2.1-hiera-large
-    box_thr: 0.25
+    box_thr: 0.1
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
   fp:                               # FoundationPose (deploy/vision/fp_tracker.py)
     objects: [cube, tray]           # mesh per prompt: config/meshes/<name>.obj + <name>_points.npy (the slots)
@@ -113,7 +116,7 @@ policy:
   # Closed-loop pre-grasp success (kinematic, 50 scenes): fp_overhead_tips ep1900 76 %, fp_final_tips ep200 64 %
   # strict / 92 % calibrated; their aina_best.pt (= tips_aina_best / wrist_aina_best) 46 % / 62 %. checkpoints/ is
   # gitignored. The Dec 9 8-keypoint models need keypoints: 8, object_slots: random, chunk.mode: ensemble.
-  checkpoint: checkpoints/fp_overhead_tips_aina_ep1900.pt
+  checkpoint: checkpoints/fp_overhead_tips_aina_ep200.pt
   #checkpoint: checkpoints/fp_final_tips_aina_ep200.pt
   uses_arm: true
   stale_s: 0.2                      # policy stops if the hand state is older than this
@@ -136,10 +139,21 @@ policy:
     kwargs: {}                      # extra network arguments (vn_transformer: layers, heads; defaults 4, 4)
     allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
   min_valid: [200, 300]             # Start refuses with fewer tracked points per object (FoundationPose: all of them)
-  hand_scale: {s_palm: 1.0, s_finger: [1.0, 1.0, 1.0, 1.0, 1.0]}   # human hand = ORCA x scale (1 = same size)
-  retarget: {wrist_deg: -9.75, ik_posture_weight: 0.0, tips_max_rot_deg: 5.0, tips_iters: 2}
-  # wrist_deg: the fixed ORCA wrist angle (the arm takes all palm pitch); ik_posture_weight: HandIK posture cost;
-  # tips_*: 5-fingertip models (RobotHand.solve_tips): palm rotation limit per tick, fit/finger rounds
+  # human hand vs the ORCA (HandScaler): file = the fitted one (retarget branch: palm 0.92, fingers 0.85/0.93/1.02/
+  # 0.96/0.96, human knuckles; Aria fits one fixed hand skeleton for every wearer, so it fits our demos too), or inline
+  # {s_palm, s_finger, knuckles_human}; all 1 / no file = ORCA-sized
+  hand_scale: {file: config/retarget/hand_scale.json}
+  retarget:
+    wrist_deg: -37.0                # the fixed ORCA wrist angle (the arm takes all palm pitch)
+    ik_posture_weight: 0.0          # plain HandIK posture cost (fingers: plain and 8-keypoint models)
+    tips_max_rot_deg: 5.0           # 5-fingertip models (RobotHand.solve_tips): palm rotation limit per tick
+    tips_iters: 2                   # palm fit / finger rounds
+    fingers: human                  # human = kinematics.retarget.HumanToOrca (human ranges, rest/smoothness pulls,
+                                    # thumb prior + curl); plain = HandIK on the tips alone
+    human_rom: true                 # human: solve within human-like joint ranges (retarget.HUMAN_ROM_DEG)
+    thumb_prior: config/retarget/thumb_prior.json   # human: thumb posture lookup by tip target (null = off)
+    thumb_curl: true                # human: curl the thumb when it opposes (ThumbCurl; or a dict of its fields)
+    weights: {thumb_prior: 1.0e-3}  # human: retarget.Weights overrides (the branch's deploy recipe "prior+curl")
   chunk:                            # deploy/policies/chunking.py
     mode: player                    # player (ChunkPlayer: the fingertip policies' closed-loop tests, 5/5/3) | ensemble
     execute: 5                      # player: a new plan every 5 ticks

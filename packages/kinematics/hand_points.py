@@ -60,14 +60,19 @@ def flange_to_palm(T_flange_mount, wrist=0.0, model=None):
     return mount_matrix(T_flange_mount) @ orca_mount_to_palm(model, wrist)
 
 
-def orca_keypoints(q, model=None):
-    """(8, 3) keypoints in the palm frame for joint vector q (17,), KEYPOINT_NAMES order."""
+def orca_keypoints(q, model=None, palm_fixed_knuckles=False):
+    """(8, 3) keypoints in the palm frame for joint vector q (17,), KEYPOINT_NAMES order.
+
+    The ORCA's MCP joints sit after its abduction joints, so its knuckles move (and the palm frame built from them
+    tilts) when the index or pinky spreads; a human's don't. palm_fixed_knuckles: take them at zero abduction (fixed
+    in the palm), as retarget.orca_to_human does."""
     model = model or OrcaHand()
     pts = np.zeros((8, 3))
     for i, f in enumerate(FINGERS):
         pts[i] = model.finger_points(f, q)[-1]
-    pts[INDEX_KNUCKLE] = model.finger_points("index", q)[_KNUCKLE["index"]]
-    pts[PINKY_KNUCKLE] = model.finger_points("pinky", q)[_KNUCKLE["pinky"]]
+    qk = np.zeros(hand.NUM_JOINTS) if palm_fixed_knuckles else q
+    pts[INDEX_KNUCKLE] = model.finger_points("index", qk)[_KNUCKLE["index"]]
+    pts[PINKY_KNUCKLE] = model.finger_points("pinky", qk)[_KNUCKLE["pinky"]]
     return pts
 
 
@@ -94,25 +99,37 @@ def transform_points(T, P):
 class HandScaler:
     """Human <-> ORCA hand size, in the palm frame (linear and exactly invertible).
 
-    human knuckle = s_palm * ORCA knuckle (about the wrist); human tip of finger f = s_palm * K_f + s_f * (ORCA tip
-    - K_f), K_f = the ORCA's knuckle of f at q = 0. All scales 1 (the default) = identity. The palm axes built
-    from scaled keypoints are unchanged (uniform scale about the wrist)."""
+    human knuckle = s_palm * ORCA knuckle (about the wrist); human tip of finger f = H_f + s_f * (ORCA tip - K_f),
+    K_f = the ORCA's knuckle of f at q = 0, H_f = the human's knuckle of f in the palm frame (default s_palm * K_f;
+    retarget.fit_scaler measures it: human knuckles don't sit where the scaled ORCA's do, and anchoring a finger at
+    the wrong knuckle makes the ORCA straighten or over-curl it to reach the tip). All scales 1 (the default) =
+    identity. The palm axes built from scaled keypoints are unchanged (uniform scale about the wrist).
+    From the retarget/human-to-orca branch; load the fitted one with HandScaler.load (hand_scale.json)."""
 
-    def __init__(self, s_palm=1.0, s_finger=(1.0,) * 5, model=None):
+    def __init__(self, s_palm=1.0, s_finger=(1.0,) * 5, model=None, knuckles_human=None):
         self.s_palm = float(s_palm)
         self.s_finger = np.asarray(s_finger, dtype=np.float64).reshape(5)
         model = model or OrcaHand()
         q0 = np.zeros(hand.NUM_JOINTS)
         self.K = np.array([model.finger_points(f, q0)[_KNUCKLE[f]] for f in FINGERS])
+        self.H = self.s_palm * self.K if knuckles_human is None else \
+            np.asarray(knuckles_human, dtype=np.float64).reshape(5, 3)
+
+    @classmethod
+    def load(cls, path, model=None):
+        """From a JSON file {s_palm, s_finger, knuckles_human} (retarget.fit_scaler's output)."""
+        import json
+        d = json.loads(open(path).read())
+        return cls(d.get("s_palm", 1.0), d.get("s_finger", (1.0,) * 5), model, d.get("knuckles_human"))
 
     @property
     def identity(self):
-        return self.s_palm == 1.0 and np.all(self.s_finger == 1.0)
+        return self.s_palm == 1.0 and np.all(self.s_finger == 1.0) and np.allclose(self.H, self.K)
 
     def orca_to_human(self, pts):
         pts = np.array(pts, dtype=np.float64)
         n = len(pts)
-        pts[:5] = self.s_palm * self.K + self.s_finger[:, None] * (pts[:5] - self.K)
+        pts[:5] = self.H + self.s_finger[:, None] * (pts[:5] - self.K)
         if n > 5:
             pts[5:] = self.s_palm * pts[5:]
         return pts
@@ -120,7 +137,7 @@ class HandScaler:
     def human_to_orca(self, pts):
         pts = np.array(pts, dtype=np.float64)
         n = len(pts)
-        pts[:5] = self.K + (pts[:5] - self.s_palm * self.K) / self.s_finger[:, None]
+        pts[:5] = self.K + (pts[:5] - self.H) / self.s_finger[:, None]
         if n > 5:
             pts[5:] = pts[5:] / self.s_palm
         return pts
@@ -221,7 +238,7 @@ class RobotHand:
         T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
 
-    def solve_tips(self, targets, q_prev, T_base_palm, wrist_meas=None, iters=2, max_rot_rad=None):
+    def solve_tips(self, targets, q_prev, T_base_palm, wrist_meas=None, iters=2, max_rot_rad=None, retarget=None):
         """Fingertip-only targets (>= 5, 3; rows 5+ ignored), base frame -> the palm pose AND the finger joints
         (deploy_fingertip_policies.md option A). -> (flange_pos, flange_quat, hand_q (17,), tip errors (5,) m,
         T_base_palm target, palm rotation asked for (rad)).
@@ -232,7 +249,10 @@ class RobotHand:
         the fingers close); the translation then puts the fingertips' centroid on the targets'. The fingers are
         solved in that palm frame (HandIK), and the fit is repeated `iters` times with the new finger shape. No
         state between calls: everything starts from the measured palm and q_prev. The wrist is commanded at the
-        fixed wrist_q; the flange goes through arm.T_flange_mount at wrist_meas (measured), else wrist_q."""
+        fixed wrist_q; the flange goes through arm.T_flange_mount at wrist_meas (measured), else wrist_q.
+        retarget: a kinematics.retarget.HumanToOrca (same scaler as this RobotHand) solves the fingers instead of
+        the plain HandIK: human joint ranges, rest / smoothness pulls, the thumb prior and curl. It keeps the last
+        tick's solution for its smoothness pull (reset it at the start of a run)."""
         tgt = np.asarray(targets, dtype=np.float64)[:5]
         if not np.isfinite(tgt).all():
             raise ValueError("fingertip targets contain NaN")
@@ -240,7 +260,7 @@ class RobotHand:
         q = np.asarray(q_prev if q_prev is not None else hand.NEUTRAL_RAD, dtype=np.float64).copy()
         q[_WRIST_I] = self.wrist_q
         T, ang, res = T_cur, 0.0, None
-        for _ in range(1 + max(0, int(iters))):
+        for rnd in range(1 + max(0, int(iters))):
             tips = self.scaler.orca_to_human(orca_keypoints(q, self.model))[:5]     # palm frame, this finger shape
             R, _ = _kabsch(tips, tgt)
             R, ang_i = _limit_rotation(T_cur[:3, :3], R, max_rot_rad)
@@ -248,8 +268,13 @@ class RobotHand:
             T = np.eye(4)
             T[:3, :3] = R
             T[:3, 3] = tgt.mean(0) - R @ tips.mean(0)
-            res = self.ik.solve(self.scaler.human_to_orca(transform_points(np.linalg.inv(T), tgt)), q_start=q,
-                                wrist_q=self.wrist_q)
+            if retarget is None:
+                res = self.ik.solve(self.scaler.human_to_orca(transform_points(np.linalg.inv(T), tgt)), q_start=q,
+                                    wrist_q=self.wrist_q)
+            else:
+                last = rnd == max(0, int(iters))
+                res = retarget.solve_in_palm(T, tgt, wrist_q=self.wrist_q, commit=last)
+                res.error = res.tip_error
             q = res.q
         wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
         T_base_flange = T @ np.linalg.inv(self.flange_to_palm(wrist_geom))
