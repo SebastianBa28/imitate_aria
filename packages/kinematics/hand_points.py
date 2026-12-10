@@ -22,7 +22,7 @@ import numpy as np
 from . import hand
 from .hand_ik import HandIK
 from .orca_kinematics import FINGERS, URDF_PATH, OrcaHand
-from .transforms import matrix_to_quat, pose_to_matrix, wrist_frame
+from .transforms import matrix_to_quat, pose_to_matrix, quat_to_matrix, wrist_frame
 from .urdf import load_joints, rpy_matrix
 
 KEYPOINT_NAMES = ("thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip", "wrist", "index_knuckle",
@@ -126,6 +126,15 @@ class HandScaler:
         return pts
 
 
+def _kabsch(A, B):
+    """(R, t) minimising sum |R a + t - b|^2 over corresponding rows of A, B (N, 3)."""
+    ca, cb = A.mean(0), B.mean(0)
+    U, _, Vt = np.linalg.svd((A - ca).T @ (B - cb))
+    D = np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))])
+    R = Vt.T @ D @ U.T
+    return R, cb - R @ ca
+
+
 class RobotHand:
     """The mounted ORCA: its keypoints from the measured state, and keypoint targets -> commands.
 
@@ -133,10 +142,14 @@ class RobotHand:
     range) and the arm takes the palm's whole orientation, pitch included. The flange pose is derived from the target
     palm pose through arm.T_flange_mount (bracket + adapter) and the wrist at its actual (measured) angle."""
 
-    def __init__(self, T_flange_mount, scaler=None, ik=None, wrist_q=None, palm_offset=None, model=None):
+    def __init__(self, T_flange_mount, scaler=None, ik=None, wrist_q=None, palm_offset=None, model=None,
+                 free_wrist_ref=None):
         """T_flange_mount: station.yaml arm.T_flange_mount. wrist_q: the fixed ORCA wrist angle (rad, default
         hand.NEUTRAL). palm_offset: optional 4x4 applied to the palm pose built from target keypoints (human wrist
-        landmark vs the ORCA wrist joint)."""
+        landmark vs the ORCA wrist joint). free_wrist_ref: None = fixed wrist (always wrist_q); a flange quaternion
+        (x, y, z, w; e.g. arm.home's) = free wrist: solve() picks, within the wrist's ROM, the angle that keeps the
+        flange orientation closest to this one (at that reference pose: wrist_q), so the wrist takes palm rotation
+        before the arm does. No state: the same targets always give the same wrist."""
         self.model = model or OrcaHand()
         self.T_flange_mount = list(T_flange_mount)
         self.scaler = scaler or HandScaler(model=self.model)
@@ -148,6 +161,8 @@ class RobotHand:
         # the palm triangle in the palm frame, at q = 0 (knuckles at zero abduction: fixed in the palm)
         self.T_palm_tri = self.triangle_pose(orca_keypoints(np.zeros(hand.NUM_JOINTS), self.model))
         self._T_flange_palm = {}
+        self.R_flange_ref = None if free_wrist_ref is None else quat_to_matrix(np.asarray(free_wrist_ref, np.float64))
+        self._wrist_grid = None
 
     def flange_to_palm(self, wrist):
         key = round(float(wrist), 6)
@@ -156,6 +171,18 @@ class RobotHand:
                 self._T_flange_palm.clear()
             self._T_flange_palm[key] = flange_to_palm(self.T_flange_mount, key, self.model)
         return self._T_flange_palm[key]
+
+    def free_wrist(self, R_base_palm):
+        """The wrist angle (rad, within its ROM, 0.25 deg grid) whose flange orientation for this palm orientation
+        is closest to the reference (free_wrist_ref). R_flange = R_palm R_flange_palm(w)^T; closeness =
+        trace(R_ref^T R_flange) = sum((R_ref^T R_palm) * R_flange_palm(w))."""
+        if self._wrist_grid is None:
+            lo, hi = np.deg2rad(hand.ROM_DEG["wrist"])
+            ws = np.arange(lo, hi + 1e-9, np.deg2rad(0.25))
+            self._wrist_grid = (ws, np.stack([flange_to_palm(self.T_flange_mount, w, self.model)[:3, :3] for w in ws]))
+        ws, R_fp = self._wrist_grid
+        M = self.R_flange_ref.T @ R_base_palm
+        return float(ws[np.argmax(np.einsum("ij,nij->n", M, R_fp))])
 
     def palm_pose(self, flange_pos, flange_quat, q):
         """T_base_palm (4x4) from the flange pose and the measured joints (uses the measured wrist angle)."""
@@ -182,7 +209,8 @@ class RobotHand:
 
         K = 8: the palm pose comes from the wrist and knuckle targets (the palm triangle), its whole orientation
         included; the flange pose puts the palm there through arm.T_flange_mount at the wrist's actual angle
-        (wrist_meas, the measured wrist, else the fixed wrist_q), so the arm takes all of the pitch. K = 5 (fingertips
+        (wrist_meas, the measured wrist, else the fixed wrist_q), so the arm takes all of the pitch; with a free
+        wrist (free_wrist_ref) the wrist is commanded at free_wrist(palm) and the flange placed for that angle. K = 5 (fingertips
         only): pass T_base_palm (e.g. the current palm pose: the arm holds, only the fingers move). Either way the
         wrist is commanded at the fixed wrist_q. Fingertips are moved into the palm frame, scaled to the ORCA
         (HandScaler.human_to_orca) and solved finger by finger with HandIK (warm start q_prev)."""
@@ -194,8 +222,52 @@ class RobotHand:
             T_base_palm = self.triangle_pose(targets) @ np.linalg.inv(T_palm_tri) @ self.palm_offset
         elif T_base_palm is None:
             raise ValueError("fingertip-only targets need T_base_palm (the palm pose to keep)")
+        wrist_cmd = self.wrist_q
         wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
+        if self.R_flange_ref is not None and len(targets) >= 8:
+            # free wrist: the flange is placed for the commanded wrist angle (where the wrist is going)
+            wrist_cmd = wrist_geom = self.free_wrist(T_base_palm[:3, :3])
         pts_palm = self.scaler.human_to_orca(transform_points(np.linalg.inv(T_base_palm), targets[:8]))
-        res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=self.wrist_q)
+        res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=wrist_cmd)
         T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
+
+    def solve_tips(self, targets, q_prev, T_base_palm_init, wrist_meas=None, iters=3, tol=1e-4):
+        """Fingertip-only retargeting: the flange pose AND the finger joints from the 5 fingertip targets alone
+        (targets (>= 5, 3), base frame; rows 5+ (wrist, knuckles) are ignored). -> (flange_pos, flange_quat,
+        hand_q (17,), tip errors (5,) m, T_base_palm).
+
+        From T_base_palm_init (the starting palm pose: PointTrackPolicy passes the palm the wrist/knuckle targets
+        give, fresh every tick, so nothing carries over between ticks): solve the fingers for the targets in that
+        palm frame (HandIK, warm start q_prev), then alternate (a) the rigid palm pose that best puts the ORCA
+        fingertips at those joints onto the targets (Kabsch, 5 points) and (b) the fingers again in the new palm
+        frame, until the palm moves less than tol (m, at the fingertips) or `iters` rounds. Fingertips only decide
+        the fit; the start only picks which of the (many) palm + finger combinations matching them is found.
+        The wrist is commanded at the fixed wrist_q; the flange goes through arm.T_flange_mount at wrist_meas."""
+        tgt = np.asarray(targets, dtype=np.float64)[:5]
+        if not np.isfinite(tgt).all():
+            raise ValueError("fingertip targets contain NaN")
+        q = np.asarray(q_prev if q_prev is not None else hand.NEUTRAL_RAD, dtype=np.float64).copy()
+        q[_WRIST_I] = self.wrist_q
+        T = np.asarray(T_base_palm_init, dtype=np.float64).copy()
+
+        def fingers(T, q):
+            return self.ik.solve(self.scaler.human_to_orca(transform_points(np.linalg.inv(T), tgt)), q_start=q,
+                                 wrist_q=self.wrist_q)
+        res = fingers(T, q)
+        q = res.q
+        for _ in range(max(0, iters)):
+            tgt_base = transform_points(T, self.scaler.human_to_orca(transform_points(np.linalg.inv(T), tgt)))
+            tips = orca_keypoints(q, self.model)[:5]                  # palm frame, current fingers
+            R, t = _kabsch(tips, tgt_base)
+            T_new = np.eye(4)
+            T_new[:3, :3], T_new[:3, 3] = R, t
+            moved = np.abs(transform_points(T_new, tips) - transform_points(T, tips)).max()
+            T = T_new
+            res = fingers(T, q)
+            q = res.q
+            if moved < tol:
+                break
+        wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
+        T_base_flange = T @ np.linalg.inv(self.flange_to_palm(wrist_geom))
+        return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), q, res.error, T

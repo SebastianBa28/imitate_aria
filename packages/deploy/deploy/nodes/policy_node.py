@@ -11,6 +11,8 @@ home: with a policy that has home_action (PointTrackPolicy) every tick pushes a 
 keypoints (arm.home flange pose + neutral hand) into the policy's ensembler and sends the blended, retargeted
 target; otherwise arm.home and the neutral hand go out directly. Reached = arm within 5 mm of the flange target sent
 and the hand within 2 deg of its command.
+goto {"pos": [x, y, z], "quat": [x, y, z, w], "hand_q": [17 rad] (optional, default neutral)}: the same as home,
+to that flange pose and hand (the station GUI's "Go to demo start"); refused unless the pose is in arm.workspace.
 Start/home refuse when no arm controller subscribes to ARM_POSE_CMD or the arm reports its pose in a frame other
 than ARM_FRAME. Stale observations (older than *.stale_s; object
 points: vision.stale_s, when the policy needs them) or a policy exception stop the run with status "fault".
@@ -59,6 +61,7 @@ class PolicyNode(Node):
         self.arm_frame = None
 
         self.status, self.message, self.steps = "idle", "", 0
+        self.home_target, self.home_name = None, "home"   # homing: (pos, quat, hand_q) for home / goto
         self.last_tick = None
         self.hand_q = self.arm = None
         self.t_hand = self.t_arm = None
@@ -138,9 +141,11 @@ class PolicyNode(Node):
 
     # --- commands -------------------------------------------------------------------------
     def on_command(self, msg):
-        cmd = msg.data.strip().lower()
+        cmd = msg.data.strip()
+        if not cmd.startswith("goto"):
+            cmd = cmd.lower()
         ok, why = self.run_command(cmd)
-        self.message = f"{cmd}: {'ok' if ok else why}"
+        self.message = f"{cmd.split()[0] if cmd else cmd}: {'ok' if ok else why}"
         if ok:  # rclpy forbids one call site logging at two severities
             self.get_logger().info(f"{self.message}, status {self.status}")
         else:
@@ -153,12 +158,22 @@ class PolicyNode(Node):
             if cmd == "reset":
                 self.steps = 0
             return True, ""
-        if cmd in ("start", "preview", "home"):
+        target = None
+        if cmd.startswith("goto"):
+            try:
+                target = self.parse_goto(cmd[4:])
+            except Exception as e:  # noqa: BLE001
+                return False, f"bad goto: {e}"
+            cmd = "goto"
+        if cmd in ("start", "preview", "home", "goto"):
             if self.status not in ("idle", "fault"):
                 return False, f"already {self.status}"
             reason = self.stale_reason() or (None if cmd == "preview" else self.arm_controller_reason())
             if reason:
                 return False, reason
+            if cmd == "home":
+                target = None if self.home is None else (self.home[:3], self.home[3:], hand.NEUTRAL_RAD)
+            self.home_target, self.home_name = target, cmd
             self.last_hand = self.hand_q.copy()
             self.last_arm = (self.arm[0].copy(), self.arm[1].copy()) if self.uses_arm else None
             if cmd in ("start", "preview"):
@@ -167,9 +182,22 @@ class PolicyNode(Node):
                 except Exception as e:
                     return False, f"policy reset failed: {e}"
                 self.steps = 0
-            self.status = {"start": "running", "preview": "preview", "home": "homing"}[cmd]
+            self.status = {"start": "running", "preview": "preview", "home": "homing", "goto": "homing"}[cmd]
             return True, ""
         return False, "unknown command"
+
+    def parse_goto(self, text):
+        d = json.loads(text)
+        pos = np.asarray(d["pos"], dtype=np.float64).reshape(3)
+        quat = quat_normalize(np.asarray(d["quat"], dtype=np.float64).reshape(4))
+        q = hand.clamp_rad(np.asarray(d.get("hand_q", hand.NEUTRAL_RAD), dtype=np.float64).reshape(len(hand.JOINT_NAMES)))
+        if not (np.isfinite(pos).all() and np.isfinite(quat).all() and np.isfinite(q).all()):
+            raise ValueError("NaN in the target")
+        if not self.uses_arm:
+            raise ValueError("policy.uses_arm is false")
+        if np.any(pos < self.ws_lo) or np.any(pos > self.ws_hi):
+            raise ValueError(f"flange {np.round(pos, 3).tolist()} outside arm.workspace")
+        return pos, quat, q
 
     def fault(self, why):
         self.status, self.message = "fault", why
@@ -200,17 +228,18 @@ class PolicyNode(Node):
             self.steps += 1
         else:  # homing: through the policy's chunk path if it has one (PointTrackPolicy.home_action), else direct
             homer = getattr(self.policy, "home_action", None)
-            if homer is not None and self.home is not None and self.uses_arm:
+            tgt = self.home_target
+            if homer is not None and tgt is not None and self.uses_arm:
                 try:
-                    action = homer(self.observation(), self.home[:3], self.home[3:], hand.NEUTRAL_RAD)
+                    action = homer(self.observation(), *tgt)
                 except Exception as e:
                     return self.fault(f"policy home error: {e!r}")
                 hand_t = action.hand_q
                 arm_t = None if action.arm_pos is None else (action.arm_pos, action.arm_quat)
                 info = {f"policy.{k}": float(v) for k, v in action.info.items()}
             else:
-                hand_t = hand.NEUTRAL_RAD
-                arm_t = None if self.home is None or not self.uses_arm else (self.home[:3], self.home[3:])
+                hand_t = hand.NEUTRAL_RAD if tgt is None else tgt[2]
+                arm_t = None if tgt is None or not self.uses_arm else (tgt[0], tgt[1])
 
         hand_clip = arm_clip = 0.0
         if hand_t is not None:
@@ -245,7 +274,7 @@ class PolicyNode(Node):
             # for the wrist's measured angle, so it can differ from arm.home when the wrist is off its fixed angle)
             done_arm = arm_t is None or self.last_arm is None or np.linalg.norm(self.arm[0] - self.last_arm[0]) < 0.005
             if done_hand and done_arm:
-                self.status, self.message = "idle", "home: reached"
+                self.status, self.message = "idle", f"{self.home_name}: reached"
                 self.get_logger().info(self.message)
                 self.publish_state()
 

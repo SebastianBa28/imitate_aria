@@ -14,7 +14,8 @@ in registration order, initially `default`.
 
 data keys: objects = (t_recv, stamp, xyz (N, 3) base frame NaN = lost, obj_id (N,)) | None; prompts = [names] in
 obj_id order; arm_pos (3,) / arm_quat (4,) | None (measured flange pose); hand_q (17,) | None; policy_arm (3,) |
-None (the policy's flange target); policy_status: str | None; robot_hand: kinematics RobotHand; now: wall time s.
+None (the policy's flange target); policy_status: str | None; robot_hand: kinematics RobotHand; episode:
+deploy.station.episodes.Episode | None (the training layout picked in the Policy card); now: wall time s.
 """
 from dataclasses import dataclass, field
 
@@ -238,4 +239,39 @@ def robot_keypoints(cam, data):
         uv = project_base(cam, tgt)[0]
         if np.isfinite(uv).all():
             out.append(Marker(uv, "target", TARGET_COLOR, "x", 16))
+    return out
+
+
+EPISODE_COLOR = (255, 230, 60, 255)   # the demo hand
+
+
+@overlay("Training layout")
+def training_layout(cam, data):
+    """The training episode picked in the Policy card, at its start: its object points (hollow, per-object colour),
+    their centroids ("demo cube", ...), the demo hand's 8 keypoints (yellow) and its wrist path over the episode.
+    Move the cube, the tray and the robot hand until the live points sit on these."""
+    ep = data.get("episode")
+    if ep is None:
+        return []
+    out = []
+    path = project_base(cam, ep.kp_path[:, 5])
+    out.append(Polyline(path, (255, 230, 60, 90), 1.5))
+    for k in np.unique(ep.obj_id):
+        P = ep.obj[ep.obj_id == k]
+        P = P[np.isfinite(P).all(1)]
+        if not len(P):
+            continue
+        r, g, b, _ = object_color(int(k))
+        out.append(Points(project_base(cam, P), (r, g, b, 120), size=6, symbol="x"))
+        uv = project_base(cam, P.mean(0))[0]
+        if np.isfinite(uv).all():
+            out.append(Marker(uv, f"demo {prompt_name(data, int(k))}", (r, g, b, 255), "d", 18))
+    uv = project_base(cam, ep.kp_start)
+    segs = []
+    for a, b in _HAND_LINES:
+        segs += [uv[a], uv[b], (np.nan, np.nan)]
+    out.append(Polyline(np.array(segs), EPISODE_COLOR, 2.0))
+    out.append(Points(uv, EPISODE_COLOR, size=8))
+    if np.isfinite(uv[5]).all():
+        out.append(Marker(uv[5], "demo wrist", EPISODE_COLOR, "d", 14))
     return out

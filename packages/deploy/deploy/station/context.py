@@ -38,7 +38,8 @@ class StationContext:
     cameras: names in use (cameras.use), in order; labels: {name: label};
     cams: {name: CameraModel} at the published image size (base-frame points -> pixels: cam.from_base, cam.project,
     cam.in_image), empty if the calibration can't be loaded; robot_hand: RobotHand (keypoints of the mounted ORCA in
-    the base frame from the flange pose + joints); prompts: object names in obj_id order; domain: ROS_DOMAIN_ID."""
+    the base frame from the flange pose + joints); prompts: object names in obj_id order; domain: ROS_DOMAIN_ID;
+    episodes: [episodes.Episode] (training layouts, may be empty); episode: the one picked in the Policy card or None."""
 
     def __init__(self, conf, bridge, store, health, events):
         self.conf, self.bridge, self.store, self.health, self.events = conf, bridge, store, health, events
@@ -56,6 +57,17 @@ class StationContext:
             self.cams = {}
         self.robot_hand = RobotHand(conf["arm"]["T_flange_mount"])
         self.prompts = list((conf.get("vision") or {}).get("prompts") or [])
+        # training-episode layouts (episodes.py); `episode` = the one shown on the cameras / 3D view, or None
+        self.episodes, self.episode = [], None
+        ep_path = (conf.get("station") or {}).get("episodes")
+        if ep_path:
+            try:
+                from deploy.station.episodes import load_episodes
+                self.episodes = load_episodes(cfg.resolve(ep_path))
+            except FileNotFoundError:
+                events.add("info", "station", f"no training layouts ({ep_path}): run tools/export_episodes.py")
+            except Exception as e:  # noqa: BLE001
+                events.add("warn", "station", f"training layouts not loaded: {e}")
         self.domain = os.environ.get("ROS_DOMAIN_ID", "0")
         self._pool = QThreadPool.globalInstance()
         self._result = _Result()

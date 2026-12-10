@@ -174,6 +174,7 @@ def main():
     ap.add_argument("--policy-timeout", type=float, default=90.0, help="s to wait for policy_node to report idle")
     ap.add_argument("--size", default="1585x1850", help="GUI window size WxH (passed to the app's --size)")
     ap.add_argument("--compare", metavar="OLD.png", help="also write <out>/compare.png: OLD.png | gui.png")
+    ap.add_argument("--episode", type=int, help="pass --episode to the GUI (show that training layout)")
     ap.add_argument("--fake-args", default="--hand-motion --arm-motion", help="extra fake_station arguments")
     args = ap.parse_args()
     try:
@@ -241,7 +242,7 @@ def main():
             f.unlink(missing_ok=True)
         t_gui = time.monotonic()
         gui = Proc("gui", [py, "-m", "deploy.station.app", "--screenshot", str(gui_png), "--after", str(args.after),
-                         "--size", args.size],
+                         "--size", args.size] + ([] if args.episode is None else ["--episode", str(args.episode)]),
                    out / "gui.log")
         procs.append(gui)
         try:

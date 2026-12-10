@@ -11,34 +11,42 @@ arm:
   # the box only clips the FLANGE target; the L bracket hangs ~19-24 cm below the flange, so z 0.05 lets it reach the table
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}   # x from 0.07 (was 0.25, 2026-12-06): includes home
   # [x, y, z, qx, qy, qz, qw] flange pose for `home` (policy_node). Read from /right/arm/end_effector_pose at the
-  # robot 2026-12-09 with the L bracket; arm joints [-15.1, -66.1, 14.2, -173.6, 3.6, 99.4, -6.6] deg (joint 4 is
-  # 2.4 deg from its -176 deg limit); ORCA wrist -9.1 deg.
-  home: [0.2079, -0.0177, 0.3763, 0.993, -0.0388, -0.0864, 0.0708]
+  # robot 2026-12-09, ORCA straight on the flange (no bracket); arm joints [3.9, -43.4, -7.1, -160.5, -11.5, 129.9,
+  # 51.2] deg.
+  home: [0.3318, -0.0211, 0.4313, 0.9119, -0.393, 0.1183, -0.0093]
+  # CANDIDATE home (saved 2026-12-09, not active): arm joints [-8.2, -48.8, -22.4, -172.1, -18.1, 127.7, 28.8] deg
+  # (joint 4 is 3.9 deg from its -176 deg limit); ORCA wrist -51.9 deg
+  # home: [0.2517, -0.1249, 0.3481, 0.9334, -0.3569, 0.0308, -0.0196]
   stale_s: 0.2                      # policy stops if the arm pose is older than this
   # the ORCA's mount face in the flange frame [x, y, z (m), roll, pitch, yaw (deg), URDF rpy]; kinematics.hand_points.flange_to_palm.
-  # 2026-12-09: 90 deg L bracket Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): the leg's OUTER face on the flange
-  # (ISO 9409 50 mm, 4xM6 pattern), bracket rotated 270 deg about the flange z; the old 8 mm adapter on the base
-  # plate's INNER face (centred by the boss), adapter at 180 deg so the ORCA wrist axis is parallel to the bracket
-  # walls. Picked on an oak_1 frame: the bracket mesh overlaps the real bracket, finger tips 5.4 px (wrist ~5 deg).
-  # (if the adapter sits on the boss top instead of the plate face, x is 5 mm less: -0.09312)
-  T_flange_mount: [-0.09812, 0.0, 0.08196, 90.0, 0.0, 90.0]
-  # wrong guesses the same day: plate on the flange [-0.0488, -0.0488, 0.1123, -45.0, 90.0, 0.0] (bracket flipped)
-  # before (adapter straight on the flange; 45 deg yaw confirmed by eye 2026-11-28):
-  # T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
+  # ACTIVE: no bracket, the 8 mm adapter straight on the flange (45 deg yaw confirmed by eye 2026-11-28).
+  T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
   # mount hardware drawn in the GUI's Robot 3D view (deploy.station.robot_model.load_parts); [] without any.
   # mesh: binary STL (mesh_scale: units -> m); parent: flange | mount (the ORCA mount face above); T: the part's mesh
   # frame in the parent frame [x, y, z (m), roll, pitch, yaw (deg)].
   parts:
-    - name: bracket                 # Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): leg outer face on the flange
-      mesh: assets/robot/bracket.stl  # (mesh y = +90.2 mm, pattern centre at mesh x 0, z 39.82 mm), 270 deg yaw
-      mesh_scale: 0.001
-      parent: flange
-      T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]
-    - name: adapter                 # FrankaConnector.step (8 mm, 4xM6 on 50 mm + bore over the bracket's boss): its
-      mesh: assets/robot/adapter.stl  # top face (z = 0) is the ORCA mount face, bottom (z = -8 mm) on the bracket
+    - name: adapter                 # FrankaConnector.step (8 mm, 4xM6 on 50 mm): its top face (z = 0) is the ORCA mount
+      mesh: assets/robot/adapter.stl  # face, its bottom (z = -8 mm) on the flange
       mesh_scale: 0.001
       parent: mount
       T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  # --- WITH the 90 deg L bracket (2026-12-09): replace T_flange_mount and parts above with ------------------------
+  # Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf): the leg's OUTER face on the flange, bracket rotated 270 deg about
+  # the flange z; the 8 mm adapter on the base plate's INNER face (centred by the boss), adapter at 180 deg so the
+  # ORCA wrist axis is parallel to the bracket walls (picked on an oak_1 frame: bracket mesh on the real bracket,
+  # finger tips 5.4 px).
+  # T_flange_mount: [-0.09812, 0.0, 0.08196, 90.0, 0.0, 90.0]
+  # parts:
+  #   - name: bracket
+  #     mesh: assets/robot/bracket.stl
+  #     mesh_scale: 0.001
+  #     parent: flange
+  #     T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]
+  #   - name: adapter
+  #     mesh: assets/robot/adapter.stl
+  #     mesh_scale: 0.001
+  #     parent: mount
+  #     T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 cameras:                            # the OAK-D Pros (contract.CAMERAS), all opened by deploy/nodes/oak_node.py
   # From raw_data/calib/cams_dec09 + handeye_dec09 (debug branch packages/calibrate, 2026-12-09; also in
@@ -118,12 +126,18 @@ policy:
     allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
   min_valid: [30, 50]               # Start refuses with fewer tracked points per object
   hand_scale: {s_palm: 1.0, s_finger: [1.0, 1.0, 1.0, 1.0, 1.0]}   # human hand = ORCA x scale (1 = same size)
-  retarget: {wrist_deg: -9.75, ik_posture_weight: 0.0}                # the fixed ORCA wrist angle (the arm takes all palm
-                                                                      # pitch; RobotHand.solve); HandIK posture cost
+  retarget: {wrist: free, wrist_deg: -53.0, ik_posture_weight: 0.0, ik_points: all, tips_iters: 2}
+  # wrist: free = the ORCA wrist moves: each tick the angle (within its ROM) that keeps the flange orientation closest
+  # to arm.home's (-> wrist_deg at home; the wrist takes palm rotation before the arm), fixed = always wrist_deg
+  # (the arm takes all palm pitch); ik_posture_weight: HandIK posture cost;
+  # ik_points: tips = the arm + fingers track only the 5 predicted fingertips (RobotHand.solve_tips; the wrist and
+  # knuckle predictions only pick the starting palm each tick), all = the palm from the wrist/knuckle triangle
+  # (RobotHand.solve, the behaviour until 2026-12-10); tips_iters: palm/finger alternation rounds
   chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.8}                    # chunk blending (deploy/policies/chunking.py)
 
 station:
   gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate
+  episodes: data/episodes.npz       # training-episode layouts for the Policy card (tools/export_episodes.py)
   host: 127.0.0.1                   # 0.0.0.0 to open the dashboard from another machine (no login!)
   port: 8000
   stream_hz: 30

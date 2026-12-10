@@ -277,6 +277,7 @@ def main():
     ap.add_argument("--screenshot", help="render hidden, save the window to this PNG after --after seconds, quit (tests)")
     ap.add_argument("--after", type=float, default=8.0)
     ap.add_argument("--size", help="window size WxH, e.g. 1585x1850 (tests: compare with the old dashboard)")
+    ap.add_argument("--episode", type=int, help="show this training episode's layout from the start (station.episodes)")
     args, qt_args = ap.parse_known_args()
     conf = cfg.load()
     sc = conf["station"]
@@ -304,6 +305,13 @@ def main():
     size = tuple(int(v) for v in args.size.lower().split("x")) if args.size else None
     win = MainWindow(ctx, hidden=bool(args.screenshot), size=size)
     win.show()
+    if args.episode is not None:
+        from deploy.station.views.controls import ControlDock
+        for dock in win.findChildren(ControlDock):
+            i = dock.ep_combo.findData(args.episode)
+            if i < 0:
+                events.add("warn", "station", f"--episode {args.episode}: no such training layout")
+            dock.ep_combo.setCurrentIndex(max(i, 0))
     if args.screenshot:
         QTimer.singleShot(int(args.after * 1000), lambda: (win.screenshot(args.screenshot), app.quit()))
     for sig in (signal.SIGINT, signal.SIGTERM):

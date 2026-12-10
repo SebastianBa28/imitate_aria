@@ -80,7 +80,7 @@ nodes). No linter, formatter or tests are configured.
 - Topics carry radians; `hand.py` tables are degrees with `*_RAD` arrays derived from them. Joint order is
   `hand.JOINT_NAMES` (17 joints, same as orca_core's `joint_ids`).
 - **`policy_node` is the only node that commands the robot.** Commands on `/policy/command`:
-  `start | preview | stop | reset | home`; statuses `idle | preview | running | homing | fault`.
+  `start | preview | stop | reset | home | goto <json>`; statuses `idle | preview | running | homing | fault`.
   - **preview**: the policy runs on the measured state; targets go to `/policy/action_hand|arm` and `/policy/debug`
     only. No arm controller needed. **start** (from idle/fault only; stop a preview first): every action also goes
     to `/right/hand/command` and `/right/arm/end_effector_pose_cmd`. **home**: hand to `hand.NEUTRAL`, arm to
@@ -107,7 +107,14 @@ nodes). No linter, formatter or tests are configured.
   knuckles, at the current finger abduction) gives the palm pose; the flange pose puts the palm there through
   `arm.T_flange_mount` at the wrist's **measured** angle, so the arm takes the palm's whole orientation; the ORCA
   wrist is **fixed** (always commanded at `retarget.wrist_deg` = −9.75, the middle of its ROM; no wrist/arm pitch
-  split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. Only `policy.model.frame: robot`. Refuses to load
+  split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. `policy.retarget.ik_points:
+  tips` (since 2026-12-10) instead fits the flange + fingers to the 5 fingertip targets only (`RobotHand.solve_tips`:
+  fingers, then Kabsch palm, `tips_iters` rounds), started every tick from the wrist/knuckle-triangle palm (no state
+  between ticks; warm-starting from the last tick drifted ~10 cm over a run); `all` = the triangle path (in use again).
+  `policy.retarget.wrist: free` (2026-12-10): the ORCA wrist is commanded each tick at the angle within its ROM that
+  keeps the flange orientation closest to `arm.home`'s (`RobotHand.free_wrist`; = `wrist_deg` at home; no state), the
+  flange placed for that angle; `fixed` = always `wrist_deg`. At −53 the wrist is 3.5° from its lower stop: it can
+  only take rotation that tilts the fingertips down (+ wrist). Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
 - **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
@@ -136,6 +143,15 @@ nodes). No linter, formatter or tests are configured.
   meshes `packages/deploy/assets/robot/meshes.{bin,json}`), Metrics (`views/metrics.py`: `metric.*`,
   `metric.tracker.*`, `derived.*_err` from `derived.py`), Topic health, Events. Esc anywhere / the top E-STOP =
   policy stop + hand estop (disconnects the hand until hand_node restarts).
+  - **Training layout** (Policy card): pick a training episode (`station.episodes` = `data/episodes.npz`, gitignored,
+    from `tools/export_episodes.py`: HF dataset `RWR-Imitate/Rubiks-Pick-and-Place` rev `4c4fa7ebb5` (Dec 9, robot
+    frame, already aligned by imitate-data `align.py` + `T_base_world`); needs pyarrow, run with
+    `uv run --no-project --isolated --with pyarrow --with huggingface_hub --with numpy python -I tools/export_episodes.py`).
+    Its start objects + demo hand + wrist path show on the cameras (overlay "Training layout") and in 3D; readouts
+    say how far to move the cube, the box and the robot wrist (episode − live centroids, `station/episodes.py`).
+    "Go to demo start" sends `goto {"pos", "quat", "hand_q"}` to policy_node (homing to that pose, like Home; refused
+    outside `arm.workspace`; the GUI offers the clipped pose). `app.py --episode N` / `gui_check.py --episode N`
+    preselect one.
   - Test without hardware: `cd packages/deploy && ROS_DOMAIN_ID=46 pixi run --as-is -e station python
     tools/gui_check.py --policy --out DIR` (fake_station + policy_node in preview + hidden GUI screenshot, PASS/FAIL
     table); `tools/fake_station.py` alone fakes hand, arm, camera, tracker (refuses domains 0/7).

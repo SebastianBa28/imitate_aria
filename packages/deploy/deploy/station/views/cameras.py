@@ -339,7 +339,7 @@ class CamerasDock(StationCard):
         return {"objects": objects, "prompts": ctx.prompts,
                 "arm_pos": fresh("arm.pos"), "arm_quat": fresh("arm.quat"), "hand_q": fresh("hand.q"),
                 "policy_arm": fresh("policy.arm"), "policy_status": ctx.policy_status(),
-                "robot_hand": ctx.robot_hand, "now": now}
+                "robot_hand": ctx.robot_hand, "episode": ctx.episode, "now": now}
 
     def refresh(self, now):
         if not self.views:

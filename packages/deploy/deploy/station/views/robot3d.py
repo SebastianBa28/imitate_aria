@@ -322,6 +322,15 @@ class Robot3DDock(StationCard):
         v.addItem(self.obj_points)
         v.addItem(self.obj_centroids)
 
+        # the training episode picked in the Policy card: its start objects, the demo hand, its wrist path
+        self.ep_points = dots(size=5)
+        self.ep_hand = line(True, color=(1.0, 0.9, 0.24, 0.95), width=3, mode="lines")
+        self.ep_path = line(True, color=(1.0, 0.9, 0.24, 0.35), width=1.5, mode="line_strip")
+        self.ep_label = None
+        for it in (self.ep_points, self.ep_hand, self.ep_path):
+            it.setVisible(False)
+            v.addItem(it)
+
         # labels, in layout priority order (earlier ones keep their place, later ones move down past them);
         # dy as the old page: end effector below its dot, commanded/policy above theirs
         self.labels = {"ee": v.add_label(Label(theme.S1, dy=14)),
@@ -351,7 +360,8 @@ class Robot3DDock(StationCard):
         pol = fresh_policy(ctx, "policy.arm", now)
         objs = ctx.bridge.latest_objects()
         dbg = ctx.bridge.latest_policy_debug()
-        key = (q_t, m_t, c_t, h_t, pol and pol[0], objs and objs[0], dbg and dbg[0], math.floor(now * 4))
+        key = (q_t, m_t, c_t, h_t, pol and pol[0], objs and objs[0], dbg and dbg[0], id(ctx.episode),
+               math.floor(now * 4))
         if key == self._key:
             return
         self._key = key
@@ -409,6 +419,7 @@ class Robot3DDock(StationCard):
             self.markers.setData(pos=np.array(pts), color=np.array(cols), size=np.array(sizes, float))
 
         self._draw_objects(objs, now)
+        self._draw_episode(ctx.episode)
 
         self._draw_prediction(dbg, now)
 
@@ -497,6 +508,25 @@ class Robot3DDock(StationCard):
             lab.setVisible(i < len(cents))
             if i < len(cents):
                 lab.place(cents[i], names[i])   # beside the centroid; View.paint moves overlapping ones apart
+
+    def _draw_episode(self, ep):
+        if self.ep_label is None:
+            self.ep_label = self.view.add_label(Label("#e6cf3c", dx=11, dy=5))
+        for it in (self.ep_points, self.ep_hand, self.ep_path, self.ep_label):
+            it.setVisible(ep is not None)
+        if ep is None:
+            return
+        ok = np.isfinite(ep.obj).all(1)
+        cols = np.array([(*OBJECT_COLORS[k % len(OBJECT_COLORS)], 0.3) for k in ep.obj_id])
+        self.ep_points.setData(pos=ep.obj[ok], color=cols[ok], size=5)
+        kp = ep.kp_start
+        segs = np.array([kp[i] for ab in overlays._HAND_LINES for i in ab])
+        self.ep_hand.setVisible(bool(np.isfinite(segs).all()))
+        if np.isfinite(segs).all():
+            self.ep_hand.setData(pos=segs)
+        self._set_line(self.ep_path, ep.kp_path[:, 5])
+        if np.isfinite(kp[5]).all():
+            self.ep_label.place(kp[5], f"demo {ep.index} wrist")
 
     def grab_gl(self, path):
         self.view.grabFramebuffer().save(path)

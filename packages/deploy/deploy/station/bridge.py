@@ -266,7 +266,7 @@ class StationBridge(Node):
         return True, "sent"
 
     def send_policy(self, cmd):
-        if cmd not in POLICY_COMMANDS:
+        if cmd not in POLICY_COMMANDS and not cmd.startswith("goto "):
             raise ValueError(f"unknown policy command {cmd!r}")
         self.policy_cmd_pub.publish(String(data=cmd))
         if self.count_subscribers(contract.POLICY_COMMAND) == 0:

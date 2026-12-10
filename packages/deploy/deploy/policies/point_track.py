@@ -12,6 +12,14 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       orientation; the ORCA wrist stays fixed at retarget.wrist_deg; fingertips -> HandIK in that palm
                       frame (RobotHand.solve). 5-keypoint models keep the
                       current palm pose (the arm holds, only the fingers move).
+                      retarget.ik_points: tips (8-keypoint models) = the flange and fingers from the 5 fingertip
+                      targets only (RobotHand.solve_tips, retarget.tips_iters rounds), started every tick from the
+                      palm the wrist/knuckle targets give (they only pick the solution, nothing carries over between
+                      ticks); all = the palm triangle as above.
+                      retarget.wrist: free = the ORCA wrist is not held at wrist_deg: each tick it takes the angle
+                      (within its ROM) that keeps the flange orientation closest to arm.home's, i.e. wrist_deg at
+                      home and the wrist takes palm rotation before the arm (RobotHand.free_wrist); fixed = always
+                      wrist_deg.
 policy_node then applies its usual clamps (hand ROMs, arm workspace).
 
 The model's frame must be the robot base frame (a model trained on log.py --robot-frame data). The Nov 30
@@ -27,7 +35,7 @@ from deploy.policies.base import Action, Policy
 from deploy.policies.chunking import TemporalEnsembler
 from kinematics import hand
 from kinematics.hand_ik import HandIK
-from kinematics.hand_points import HandScaler, RobotHand, transform_points
+from kinematics.hand_points import HandScaler, RobotHand, orca_keypoints, transform_points
 
 
 class PointTrackPolicy(Policy):
@@ -62,9 +70,20 @@ class PointTrackPolicy(Policy):
         rc = pc.get("retarget") or {}
         scaler = HandScaler(hs.get("s_palm", 1.0), hs.get("s_finger", [1.0] * 5))
         self.human_scale = not scaler.identity
+        wrist_mode = str(rc.get("wrist", "fixed"))
+        if wrist_mode not in ("fixed", "free"):
+            raise ValueError(f"policy.retarget.wrist must be fixed or free, not {wrist_mode!r}")
+        home = conf["arm"].get("home")
+        if wrist_mode == "free" and home is None:
+            raise ValueError("policy.retarget.wrist: free needs arm.home (its flange orientation is the reference)")
         self.robot = RobotHand(conf["arm"]["T_flange_mount"], scaler=scaler,
                                ik=HandIK(posture_weight=rc.get("ik_posture_weight", 0.0)),
-                               wrist_q=np.deg2rad(rc.get("wrist_deg", hand.NEUTRAL_DEG["wrist"])))
+                               wrist_q=np.deg2rad(rc.get("wrist_deg", hand.NEUTRAL_DEG["wrist"])),
+                               free_wrist_ref=None if wrist_mode == "fixed" else np.asarray(home, float)[3:7])
+        self.ik_points = str(rc.get("ik_points", "all"))
+        if self.ik_points not in ("all", "tips"):
+            raise ValueError(f"policy.retarget.ik_points must be all or tips, not {self.ik_points!r}")
+        self.tips_iters = int(rc.get("tips_iters", 2))
         cc = pc.get("chunk") or {}
         self.dt = 1.0 / float(pc["hz"])
         self.lookahead = float(cc.get("lookahead_s", self.dt))
@@ -78,6 +97,22 @@ class PointTrackPolicy(Policy):
         self.debug = {}           # what the last act() computed (policy_node publishes it on POLICY_DEBUG)
 
     # --- helpers --------------------------------------------------------------------------
+    def _retarget(self, target, obs):
+        """Blended keypoint targets (K, 3), base frame -> (flange_pos, flange_quat, hand_q, tip errors)."""
+        wrist = obs.hand_q[self.robot.wrist_index]
+        if self.k < 8:
+            T_palm = self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
+            return self.robot.solve(target, self.q_cmd, T_base_palm=T_palm, wrist_meas=wrist)
+        if self.ik_points == "tips":
+            q_ref = self.q_cmd if self.q_cmd is not None and np.isfinite(self.q_cmd).all() else hand.NEUTRAL_RAD
+            T_init = (self.robot.triangle_pose(target) @
+                      np.linalg.inv(self.robot.triangle_pose(orca_keypoints(q_ref, self.robot.model))) @
+                      self.robot.palm_offset)
+            pos, quat, q, err, _ = self.robot.solve_tips(target, self.q_cmd, T_init, wrist_meas=wrist,
+                                                         iters=self.tips_iters)
+            return pos, quat, q, err
+        return self.robot.solve(target, self.q_cmd, wrist_meas=wrist)
+
     def _keypoints(self, obs):
         pts = self.robot.keypoints(obs.arm_pos, obs.arm_quat, obs.hand_q, human=self.human_scale)[:self.k]
         return transform_points(self.T_model_base, pts)
@@ -133,9 +168,7 @@ class PointTrackPolicy(Policy):
         target = self.ensembler.query(tau, now=obs.t)
         if target is None:                      # past the end of every chunk (replan_every too long): hold its end
             target = chunk[-1]
-        T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
-        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm,
-                                                  wrist_meas=obs.hand_q[self.robot.wrist_index])
+        pos, quat, q, tip_err = self._retarget(target, obs)
         self.q_cmd = q
         self.debug = {"keypoints_now": transform_points(self.T_base_model, kp), "chunk": chunk, "target": target,
                       "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
@@ -158,9 +191,7 @@ class PointTrackPolicy(Policy):
         chunk = np.repeat(kp_home[None], self.t_out, axis=0)
         self.ensembler.add(obs.t, chunk, self.dt)
         target = self.ensembler.query(obs.t + self.lookahead)
-        T_palm = None if self.k >= 8 else self.robot.palm_pose(obs.arm_pos, obs.arm_quat, obs.hand_q)
-        pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, T_base_palm=T_palm,
-                                                  wrist_meas=obs.hand_q[self.robot.wrist_index])
+        pos, quat, q, tip_err = self._retarget(target, obs)
         self.q_cmd = q
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3)}
         return Action(hand_q=q, arm_pos=pos if self.k >= 8 else None, arm_quat=quat if self.k >= 8 else None, info=info)

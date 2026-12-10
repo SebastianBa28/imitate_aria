@@ -126,8 +126,8 @@ neutral_position:
   pinky_abd: 22
   pinky_mcp: -4
   pinky_pip: -2
-  wrist: -9.75  # = station.yaml policy.retarget.wrist_deg (hand_node moves here at startup): the middle of the wrist's
-               # range -56.5..37.0 (2026-12-09, L bracket; the wrist is kept fixed)
+  wrist: -53   # = station.yaml policy.retarget.wrist_deg (hand_node moves here at startup): 3.5 deg inside the lower
+               # stop of the wrist's range -56.5..37.0 (2026-12-09, ORCA straight on the flange; the wrist is kept fixed)
 calibration_current: default
 calibration_step_size: 0.15
 calibration_step_period: 0.0001

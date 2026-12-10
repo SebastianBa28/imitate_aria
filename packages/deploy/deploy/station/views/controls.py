@@ -3,11 +3,16 @@ import time
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
                                QSizePolicy, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
                                QWidget)
 
+import json
+
+import numpy as np
+
 from deploy.station import theme
+from deploy.station.episodes import demo_start_target, offsets
 from deploy.station.views.base import StationCard
 
 ZW = "​"   # zero-width space: a line-break opportunity for word-wrapped labels/cells
@@ -178,6 +183,47 @@ class ControlDock(StationCard):
             tb.append(b)
         lay.addWidget(flow(tb))
 
+        # training layout: pick a demo, show its start on the cameras / 3D view, readouts of what to move where
+        lay.addWidget(theme.card_title("Training layout"))
+        self.ep_combo = QComboBox()
+        self.ep_combo.addItem("off", None)
+        for ep in ctx.episodes:
+            self.ep_combo.addItem(ep.label, ep.index)
+        self.ep_combo.setEnabled(bool(ctx.episodes))
+        self.ep_combo.setToolTip("Show a training episode's start (objects + demo hand) on the cameras (overlay "
+                                 "\"Training layout\") and in the 3D view, then move the cube, the tray and the "
+                                 "robot hand until they match.")
+        self.ep_combo.currentIndexChanged.connect(self._pick_episode)
+        lay.addWidget(self.ep_combo)
+        self.ep_rows = {}
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(3)
+        names = [(k, f"Move the {ctx.prompts[k] if k < len(ctx.prompts) else f'object {k}'} by") for k in range(2)]
+        for r, (key, name) in enumerate(names + [("wrist", "Move the robot wrist by")]):
+            val = QLabel("–")
+            val.setFont(theme.mono_font(11))
+            grid.addWidget(muted(name), 2 * r, 0)
+            grid.addWidget(val, 2 * r + 1, 0)
+            self.ep_rows[key] = val
+        grid.setColumnStretch(0, 1)
+        self.ep_grid = QWidget()
+        self.ep_grid.setLayout(grid)
+        self.ep_grid.hide()
+        lay.addWidget(self.ep_grid)
+        self.ep_hint = theme.hint("No layouts: run tools/export_episodes.py." if not ctx.episodes else
+                                  "Robot base frame, mm (+x away from the robot base, +y left, +z up). Object "
+                                  "centroids are seen from one side: a 1–2 cm offset can remain, check the camera "
+                                  "overlay.")
+        self.ep_goto = theme.button("Go to demo start", kind="danger")
+        self.ep_goto.setToolTip("Move the arm and hand to the demo hand's start pose (the same retargeting as the "
+                                "policy: palm from the wrist + knuckles, fixed ORCA wrist, fingertip IK), through "
+                                "policy_node like Home.")
+        self.ep_goto.clicked.connect(self._goto_demo)
+        self.ep_goto.hide()
+        lay.addWidget(flow([self.ep_goto]))
+        lay.addWidget(self.ep_hint)
+
         # hand
         lay.addWidget(theme.card_title("Hand"))
         hb = []
@@ -189,6 +235,61 @@ class ControlDock(StationCard):
         lay.addWidget(flow(hb[2:]))
         lay.addStretch(1)
         self.setWidget(w)
+
+    def _pick_episode(self, _i):
+        idx = self.ep_combo.currentData()
+        self.ctx.episode = next((e for e in self.ctx.episodes if e.index == idx), None)
+        self.ep_grid.setVisible(self.ctx.episode is not None)
+        self.ep_goto.setVisible(self.ctx.episode is not None)
+
+    def _goto_demo(self):
+        ep = self.ctx.episode
+        if ep is None:
+            return
+        try:
+            pos, quat, q, info = demo_start_target(self.ctx.conf, ep)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Go to demo start", f"No target for demo {ep.index}: {e}")
+            return
+        p = ", ".join(f"{v:.3f}" for v in pos)
+        if info["outside_mm"] > 0.5:
+            text = (f"Demo {ep.index}'s start flange pose is outside arm.workspace by {info['outside_mm']:.0f} mm "
+                    f"({info['outside']}).\n\nGo to the nearest pose inside it instead?\nFlange ({p}) m, hand as in "
+                    f"the demo.\n\nThe robot moves.")
+        else:
+            text = (f"Move the robot to demo {ep.index}'s start?\n\nFlange ({p}) m, hand as in the demo "
+                    f"(fingertip IK error up to {info['tip_err_mm']:.0f} mm).\n\nThe robot moves.")
+        if QMessageBox.question(self, "Go to demo start", text) != QMessageBox.Yes:
+            return
+        msg = json.dumps({"pos": np.round(pos, 5).tolist(), "quat": np.round(quat, 6).tolist(),
+                          "hand_q": np.round(q, 5).tolist()})
+        self.ctx.run_command("policy", f"goto {msg}")
+
+    def _episode_readouts(self, now):
+        ep = self.ctx.episode
+        if ep is None:
+            return
+        store = self.ctx.store
+        kp = None
+        (tp, pos), (tq, quat), (th, q) = store.last("arm.pos"), store.last("arm.quat"), store.last("hand.q")
+        if None not in (tp, tq, th) and now - min(tp, tq, th) < 1.0:
+            kp = self.ctx.robot_hand.keypoints(pos, quat, q, human=False)
+        objs = self.ctx.bridge.latest_objects()
+        if objs is not None and now - objs[0] > 2.0:
+            objs = None
+        for key, d in offsets(ep, objs, kp).items():
+            lab = self.ep_rows.get(key)
+            if lab is None:
+                continue
+            if d is None:
+                lab.setText("–  (not tracked)" if key != "wrist" else "–  (no arm/hand data)")
+                lab.setStyleSheet(f"color: {theme.MUTED};")
+                continue
+            mm = 1e3 * d
+            n = float(np.linalg.norm(mm))
+            color = theme.GOOD if n < 20 else theme.WARNING if n < 50 else theme.CRITICAL
+            lab.setText(f"x{mm[0]:+5.0f} y{mm[1]:+5.0f} z{mm[2]:+5.0f} = {n:.0f} mm")
+            lab.setStyleSheet(f"color: {color};")
 
     def policy(self, cmd):
         if cmd in ("start", "home"):
@@ -226,13 +327,16 @@ class ControlDock(StationCard):
         self.p_status.setText(status_text(status))
         self.p_steps.setText(str(p.get("steps", "–")))
         msg = p.get("message") or ""
-        refused = ": " in msg and not msg.endswith(": ok") and not msg.startswith("home:")
+        refused = ": " in msg and not msg.endswith(": ok") and not msg.startswith(("home:", "goto:"))
         self.set_message(msg, "error" if status == "fault" else "warn" if refused else "")
         idle = status in ("idle", "fault")
         active = status in ("running", "homing", "preview")
         enable = {"preview": idle, "start": idle, "home": idle, "stop": active, "reset": status is not None}
         for cmd, b in self.p_buttons.items():
             b.setEnabled(enable[cmd])
+        self.ep_goto.setEnabled(idle and self.ctx.episode is not None)
+
+        self._episode_readouts(now)
 
         t = self.ctx.bridge.tracker_state or {}
         self.t_status.setText(status_text(t.get("status"), None if t else "no tracker_node"))
