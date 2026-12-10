@@ -1,0 +1,43 @@
+# hand postures for the scripted grasp (tools/read_hand_pose.py), deg, kinematics.hand.JOINT_NAMES
+# grasp = closed on the cube (recorded 2026-12-10, cube in hand, 200 tracked points)
+grasp:
+  joints_deg:
+    wrist: -39.0
+    thumb_cmc: 11.1
+    thumb_abd: -8.1
+    thumb_mcp: 25.0
+    thumb_dip: 4.5
+    index_abd: -3.9
+    index_mcp: 66.1
+    index_pip: 6.7
+    middle_abd: -16.9
+    middle_mcp: 56.5
+    middle_pip: 15.3
+    ring_abd: -7.0
+    ring_mcp: 53.1
+    ring_pip: 12.3
+    pinky_abd: -4.1
+    pinky_mcp: 53.0
+    pinky_pip: 6.9
+  object_in_palm_m: [0.0, 0.065, 0.052]
+  object_points: 200
+# open = pre-grasp posture (the cube wasn't in the hand; its tracked centroid is meaningless, not saved)
+open:
+  joints_deg:
+    wrist: -39.01
+    thumb_cmc: -20.76
+    thumb_abd: -8.11
+    thumb_mcp: 22.92
+    thumb_dip: 3.92
+    index_abd: 17.95
+    index_mcp: 35.27
+    index_pip: 6.39
+    middle_abd: 2.75
+    middle_mcp: 34.59
+    middle_pip: 11.17
+    ring_abd: -6.96
+    ring_mcp: 38.29
+    ring_pip: -12.1
+    pinky_abd: -4.12
+    pinky_mcp: 26.9
+    pinky_pip: -8.78

@@ -327,7 +327,7 @@ class ControlDock(StationCard):
         self.p_status.setText(status_text(status))
         self.p_steps.setText(str(p.get("steps", "–")))
         msg = p.get("message") or ""
-        refused = ": " in msg and not msg.endswith(": ok") and not msg.startswith(("home:", "goto:"))
+        refused = ": " in msg and not msg.endswith(": ok") and not msg.startswith(("home:", "goto:", "grasp:"))
         self.set_message(msg, "error" if status == "fault" else "warn" if refused else "")
         idle = status in ("idle", "fault")
         active = status in ("running", "homing", "preview")

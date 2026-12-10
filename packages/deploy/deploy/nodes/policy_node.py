@@ -254,6 +254,12 @@ class PolicyNode(Node):
 
         if self.status in ("running", "preview"):
             self.publish_debug(arm_t)
+            # a policy with phases (ScriptedGraspPolicy) reports them in `note`; `finished` ends the run
+            note = getattr(self.policy, "note", None)
+            if note and self.message != f"grasp: {note}":
+                self.message = f"grasp: {note}"
+                self.get_logger().info(self.message)
+                self.publish_state()
         self.publish_metrics(latency_ms, loop_hz, hand_clip, arm_clip, info)
         stamp = self.get_clock().now().to_msg()
         hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand)
@@ -266,6 +272,11 @@ class PolicyNode(Node):
         self.hand_cmd_pub.publish(hand_msg)
         if arm_msg is not None:
             self.arm_cmd_pub.publish(arm_msg)
+
+        if self.status in ("running", "preview") and getattr(self.policy, "finished", False):
+            self.status = "idle"
+            self.publish_state()
+            return
 
         if self.status == "homing":
             # reached = the hand at its commanded pose (via IK it can differ slightly from NEUTRAL) and the arm at home

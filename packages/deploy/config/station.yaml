@@ -14,6 +14,9 @@ arm:
   # robot 2026-12-09, ORCA straight on the flange (no bracket); arm joints [3.9, -43.4, -7.1, -160.5, -11.5, 129.9,
   # 51.2] deg.
   home: [0.3318, -0.0211, 0.4313, 0.9119, -0.393, 0.1183, -0.0093]
+  # tried 2026-12-10 (joint 4 at -174.3 deg, 1.7 deg from its limit, past the MPC's bound): arm joints
+  # [-6.5, -45.4, -34.5, -174.3, -23.1, 138.9, 14.7] deg, ORCA wrist -53.9 deg
+  # home: [0.2469, -0.1507, 0.3199, 0.9584, -0.2688, 0.0776, -0.0558]
   # CANDIDATE home (saved 2026-12-09, not active): arm joints [-8.2, -48.8, -22.4, -172.1, -18.1, 127.7, 28.8] deg
   # (joint 4 is 3.9 deg from its -176 deg limit); ORCA wrist -51.9 deg
   # home: [0.2517, -0.1249, 0.3481, 0.9334, -0.3569, 0.0308, -0.0196]
@@ -103,8 +106,9 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
 
 policy:
   hz: 10
-  plugin: deploy.policies.point_track:PointTrackPolicy   # module:Class implementing deploy.policies.base.Policy
-  checkpoint: checkpoints/dec9_raw_ours_best.pt   # train.py state_dict (origin/imitation_learning_force: robot frame, no
+  plugin: deploy.policies.scripted_grasp:ScriptedGraspPolicy   # module:Class implementing deploy.policies.base.Policy
+                                    # (deploy.policies.point_track:PointTrackPolicy = the policy alone, no scripted grasp)
+  checkpoint: checkpoints/dec9_raw_aina_best.pt   # train.py state_dict (origin/imitation_learning_force: robot frame, no
                                            # normalisation, 8 keypoints); checkpoints/ is gitignored
                                            # (AINA: checkpoints/aina_best.pt + module deploy.policies.models.aina:AinaPolicy)
   uses_arm: true
@@ -113,7 +117,7 @@ policy:
     # the network: deploy.policies.vn_transformer:Policy (train.py: policy_*.pt) or
     # deploy.policies.models.aina:AinaPolicy (aina_fit.py: aina_*.pt, normalisation stored in the checkpoint).
     # Held-out error (5 episodes, 3 s chunk): policy_best.pt 11.8 cm, aina_best.pt 12.4 cm, stay still 17.5 cm
-    module: deploy.policies.vn_transformer:Policy
+    module: deploy.policies.models.aina:AinaPolicy   # (ours: deploy.policies.vn_transformer:Policy + dec9_raw_ours_best.pt)
     keypoints: 8                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order)
     t_in: 10                        # history ticks
     t_out: 30                       # predicted ticks (3 s at policy.hz)
@@ -134,6 +138,27 @@ policy:
   # knuckle predictions only pick the starting palm each tick), all = the palm from the wrist/knuckle triangle
   # (RobotHand.solve, the behaviour until 2026-12-10); tips_iters: palm/finger alternation rounds
   chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.8}                    # chunk blending (deploy/policies/chunking.py)
+  grasp:                            # ScriptedGraspPolicy (deploy/policies/scripted_grasp.py): policy -> scripted grasp
+                                    # -> policy to the box -> scripted release; base frame, metres
+    poses: config/grasp_poses.yaml  # `open` + `grasp` postures and the cube in the palm (tools/read_hand_pose.py)
+    approach_offset_m: [0.0, 0.0, 0.0]   # added to the policy's flange command while approaching
+    cube_offset_m: [0.0, 0.0, 0.0]  # added to the tracked cube centroid (e.g. z +0.015: depth sees only the top face)
+    trigger_m: 0.10                 # grasp point (cube position in the palm when grasped) to cube centroid -> grasp
+    orientation: down               # scripted palm: down = facing the table, fingers as at the trigger; trigger = as is
+    pregrasp_m: 0.08                # the scripted approach: first to this far out of the palm (palm +y = up), then down
+    close_s: 1.0                    # open -> grasp posture
+    settle_s: 0.5                   # hold after closing / opening
+    lift_m: 0.08                    # straight up after closing, then the policy resumes
+    carry_clear_m: 0.05             # the carried cube is never commanded below the box top + this
+    release_margin_m: 0.0           # release as soon as the carried cube is over the box outline (seen from above),
+                                    # grown by this (> 0 = release a bit before the edge)
+    release_clear_m: 0.02           # ... and at least this far above the box top
+    release_s: 1.0                  # grasp -> open posture
+    retreat_m: 0.08                 # up after the release, then the run stops (status idle, "grasp: done")
+    reach_tol_m: 0.012              # a scripted move is done when the flange is this close, or after step_timeout_s
+    step_timeout_s: 5.0
+    cube_index: 0                   # vision.prompts order
+    box_index: 1
 
 station:
   gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate

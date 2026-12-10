@@ -117,6 +117,13 @@ nodes). No linter, formatter or tests are configured.
   only take rotation that tilts the fingertips down (+ wrist). Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
+- **Scripted grasp** (branch `hard-coded`, `deploy/policies/scripted_grasp.py:ScriptedGraspPolicy`, the plugin in
+  use; `policy.grasp` in `station.yaml`): PointTrackPolicy with only the wrist + knuckle predictions used (fingers
+  held at the recorded `open` posture, `approach_offset_m`) until the palm's grasp point is within `trigger_m` of the
+  cube; then scripted pregrasp → descend → close (→ `grasp` posture) → lift; the policy resumes with the hand closed
+  (cube kept above the box top + `carry_clear_m`); above the box: open, retreat, the run stops ("grasp: done").
+  Postures + the cube in the palm: `config/grasp_poses.yaml` from `tools/read_hand_pose.py --name grasp|open`
+  (listens only; torque off, shape the hand by hand). policy_node shows `policy.note` as "grasp: <phase>".
 - **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
   dashboard "Track objects") Grounding DINO + SAM 2 (`segment.py`) on each tracked camera's latest frame, then
   `queries.init_queries`: fixed slots per object (`vision.n_points` = [200 cube, 300 tray] = 500, the dataset
