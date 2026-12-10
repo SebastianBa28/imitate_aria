@@ -51,6 +51,8 @@ DEFAULTS = {
     # True: no Panda; the hand's mount hangs from a mocap body at the flange, placed exactly where commanded (a hand
     # with perfect arm tracking, to test a policy without the arm or its controller)
     "floating": False,
+    # "real" (fitted to the robot, real_arm.py) | "impedance" (guessed gains) | None = real if fitted
+    "arm_controller": None,
     # x 0.15-1.0, y +-0.55: room to place the objects anywhere the arm reaches without them falling off
     "table": {"size": [0.85, 1.1], "center": [0.575, 0.0], "board_z_m": 0.005},
     "arm": {"damping": 1.0, "armature": 0.1},

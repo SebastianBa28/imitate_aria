@@ -22,6 +22,8 @@ from imitate_common.arm_kinematics import READY_Q, Panda
 from imitate_common.transforms import matrix_to_quat, quat_to_matrix
 
 from . import model as sim_model
+from .real_arm import PARAMS_PATH as REAL_ARM_PARAMS
+from .real_arm import RealArmController
 
 
 def arm_ik(pos, quat, q_start=None, seeds=20, seed=0):
@@ -193,7 +195,17 @@ class SimStation:
         # floating (sim.floating / sim_conf "floating"): no arm, the flange is a mocap body set by command_arm
         self.floating = bool(self.info["sim_conf"]["floating"])
         self.mocap = self.m.body("right_link8").mocapid[0] if self.floating else -1
-        self.arm = None if self.floating else CartesianImpedance(self.m, self.d, gains=gains)
+        # the arm's controller: the one fitted to the real robot (real_arm.py) when its parameters exist, unless
+        # sim.arm_controller is "impedance" or gains are given (the old guessed Cartesian impedance)
+        kind = (self.info["sim_conf"].get("arm_controller") or (conf.get("sim") or {}).get("arm_controller")
+                or ("real" if REAL_ARM_PARAMS.exists() and gains is None else "impedance"))
+        self.arm_controller = None if self.floating else kind
+        if self.floating:
+            self.arm = None
+        elif kind == "real":
+            self.arm = RealArmController(self.m, self.d)
+        else:
+            self.arm = CartesianImpedance(self.m, self.d, gains=gains)
         self.arm_joints = None if self.floating else JointImpedance(self.m, self.d)
         # reflexes like libfranka's: self-collision, contact force, joint position / velocity limits (Panda datasheet).
         # Off by default: the sim reports contacts and unreachable poses instead of stopping (sim_node logs them)

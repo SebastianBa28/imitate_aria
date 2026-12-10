@@ -1,0 +1,88 @@
+controller_manager:
+  franka_robot_model_broadcaster.type: franka_robot_state_broadcaster/FrankaRobotModelBroadcaster
+  franka_robot_state_broadcaster.type: franka_robot_state_broadcaster/FrankaRobotStateBroadcaster
+  joint_state_broadcaster.type: joint_state_broadcaster/JointStateBroadcaster
+  multi_mode_controller.type: multi_mode_controller/MultiModeController
+  qos_overrides./parameter_events.publisher.depth: 1000
+  qos_overrides./parameter_events.publisher.durability: volatile
+  qos_overrides./parameter_events.publisher.history: keep_last
+  qos_overrides./parameter_events.publisher.reliability: reliable
+  update_rate: 1000
+  use_sim_time: false
+franka_robot_state_broadcaster:
+  arm_id: right
+  frequency: 30
+  hardware_layout_wait_ms: 5000
+  update_rate: 0
+  use_sim_time: false
+  world_frame_id: world
+  world_to_franka_base.rotation_xyzw:
+  - 0.0
+  - 0.0
+  - 0.0
+  - 1.0
+  world_to_franka_base.translation:
+  - 0.0
+  - 0.0
+  - 0.0
+joint_state_publisher:
+  delta: 0.0
+  publish_default_efforts: false
+  publish_default_positions: true
+  publish_default_velocities: false
+  rate: 30
+  source_list:
+  - /paco/franka/joint_states
+  - /paco/panda_gripper/joint_states
+  use_mimic_tags: true
+  use_sim_time: false
+  use_smallest_joint_limits: true
+multi_mode_controller:
+  arm_1.arm_id: right
+  arm_count: 1
+  controllers:
+  - panda_joint_impedance_controller
+  - panda_cartesian_impedance_controller
+  - panda_mpc_controller
+  panda_mpc_controller.command_dt: 0.1
+  panda_mpc_controller.reference_model.max_accel: 3.5
+  panda_mpc_controller.reference_model.max_accel_rot: 20.0
+  panda_mpc_controller.reference_model.omega_n: 8.0
+  panda_mpc_controller.reference_model.zeta: 1.48
+  resources.panda_cartesian_impedance_controller:
+  - right
+  resources.panda_joint_impedance_controller:
+  - right
+  resources.panda_mpc_controller:
+  - right
+  start_controllers.names:
+  - panda_mpc_controller
+  start_controllers.resources.panda_mpc_controller:
+  - right
+  update_rate: 0
+  use_sim_time: false
+right_param_service_server:
+  qos_overrides./parameter_events.publisher.depth: 1000
+  qos_overrides./parameter_events.publisher.durability: volatile
+  qos_overrides./parameter_events.publisher.history: keep_last
+  qos_overrides./parameter_events.publisher.reliability: reliable
+  use_sim_time: false
+robot_state_publisher:
+  frame_prefix: ''
+  ignore_timestamp: false
+  publish_frequency: 20.0
+  qos_overrides./paco/joint_states.subscription.depth: 5
+  qos_overrides./paco/joint_states.subscription.history: keep_last
+  qos_overrides./paco/joint_states.subscription.reliability: best_effort
+  qos_overrides./parameter_events.publisher.depth: 1000
+  qos_overrides./parameter_events.publisher.durability: volatile
+  qos_overrides./parameter_events.publisher.history: keep_last
+  qos_overrides./parameter_events.publisher.reliability: reliable
+  qos_overrides./tf.publisher.depth: 100
+  qos_overrides./tf.publisher.durability: volatile
+  qos_overrides./tf.publisher.history: keep_last
+  qos_overrides./tf.publisher.reliability: reliable
+  qos_overrides./tf_static.publisher.depth: 1
+  qos_overrides./tf_static.publisher.history: keep_last
+  qos_overrides./tf_static.publisher.reliability: reliable
+  use_sim_time: false
