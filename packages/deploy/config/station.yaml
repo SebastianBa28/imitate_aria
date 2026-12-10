@@ -64,8 +64,10 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   ir_projector_ma: 800              # IR dot projector, 0 = off; as in the in-scene recordings (with it off,
                                     # depth on the plain table read 4-8 % too far)
 
-vision:                             # object tracker (deploy/nodes/tracker_node.py, pixi `station` env, GPU)
-  enabled: true                     # true: the `real` launch also starts tracker_node (tracker:= overrides)
+vision:                             # object tracker (GPU)
+  enabled: true                     # true: the `real` launch also starts the tracker (tracker:= overrides)
+  backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
+                                    # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
   device: cuda
   cameras: [oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
@@ -76,7 +78,18 @@ vision:                             # object tracker (deploy/nodes/tracker_node.
     sam_model: facebook/sam2.1-hiera-large
     box_thr: 0.25
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
-  tracker:
+  fp:                               # FoundationPose (deploy/vision/fp_tracker.py)
+    objects: [cube, tray]           # mesh per prompt: config/meshes/<name>.obj + <name>_points.npy (the slots)
+    mesh_dir: config/meshes
+    reg_iter: 5                     # refinement iterations at registration (~4 s per object)
+    track_iter: 2                   # per frame (~38 ms for both objects on the RTX 5060)
+    max_fps: 30                     # tracked frames per second at most (0 = every frame the worker can take)
+    fit_tol_m: 0.015                # fit = share of the rendered object the measured depth confirms within this
+    fit_min: 0.5                    # a camera counts as good above this; below it for lost_s -> status "lost"
+    agree_mm: 15.0                  # two good cameras agreeing within these are averaged (else the best wins)
+    agree_deg: 10.0
+    drop_weak: false                # true: publish NaN for an object whose best fit is below fit_min
+  tracker:                          # CoTracker (backend: cotracker)
     hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main   # local CoTracker code + scaled_online.pth
     fps: 10                         # frames tracked per camera per second (the training data: 10)
     max_lag_s: 0.6                  # the worker may fall this far behind the newest frame (catching up on frames

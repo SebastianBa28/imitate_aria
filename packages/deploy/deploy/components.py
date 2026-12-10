@@ -26,6 +26,9 @@ class Component:
         return cmd
 
 
+TRACKERS = {"foundationpose": "deploy.nodes.fp_tracker_node", "cotracker": "deploy.nodes.tracker_node"}
+
+
 def camera_names(conf):
     """The cameras oak_node opens and the dashboard shows: station.yaml cameras.use, else all of contract.CAMERAS."""
     names = list((conf.get("cameras") or {}).get("use") or contract.CAMERAS)
@@ -37,7 +40,8 @@ def camera_names(conf):
 
 def components(conf, calibrate=False, policy=True, tracker=False):
     """The station's processes, in start order. The arm is not one of them: its controller runs on the NUC.
-    tracker: the object tracker (needs the pixi `station` env and a GPU)."""
+    tracker: the object tracker, picked by station.yaml vision.backend: foundationpose (fp_tracker_node, pixi `pose`
+    env) or cotracker (tracker_node, pixi `station` env); both need a GPU."""
     cams = camera_names(conf)
     out = [
         Component("hand", "deploy.nodes.hand_node", "Hand (ORCA)", (f"calibrate:={str(calibrate).lower()}",)),
@@ -45,7 +49,11 @@ def components(conf, calibrate=False, policy=True, tracker=False):
                   (f"cameras:=[{','.join(cams)}]",)),
     ]
     if tracker:
-        out.append(Component("tracker", "deploy.nodes.tracker_node", "Object tracker"))
+        backend = (conf.get("vision") or {}).get("backend", "foundationpose")
+        module = TRACKERS.get(backend)
+        if module is None:
+            raise ValueError(f"station.yaml vision.backend {backend!r}: one of {list(TRACKERS)}")
+        out.append(Component("tracker", module, f"Object tracker ({backend})"))
     if policy:
         out.append(Component("policy", "deploy.nodes.policy_node", "Policy node"))
     return out

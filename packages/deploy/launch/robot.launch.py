@@ -4,8 +4,8 @@ The Franka controller runs on its own machine (the NUC).
 
     ros2 launch launch/robot.launch.py
 Options: station:=false (no GUI), policy:=false, calibrate:=true (the hand's fingers sweep
-their full range), tracker:=true|false (object tracker; default: station.yaml vision.enabled; needs the pixi
-`station` env). Run from packages/deploy/ (the pixi tasks do).
+their full range), tracker:=true|false (object tracker; default: station.yaml vision.enabled; vision.backend
+foundationpose needs the pixi `pose` env (task real-fp), cotracker the `station` env). Run from packages/deploy/ (the pixi tasks do).
 """
 import os
 import sys

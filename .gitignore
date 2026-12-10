@@ -62,3 +62,4 @@ packages/deploy/ros_msgs/build/
 packages/deploy/ros_msgs/install/
 packages/deploy/log/
 !packages/deploy/assets/robot/bracket.stl
+packages/deploy/.cache/

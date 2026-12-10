@@ -35,7 +35,7 @@ POLICY = {
 # tracker_node metrics (after "metric.tracker.")
 TRACKER = {
     "lag": ("Tracker lag", "ms", 100, 1000),
-    "dropped": ("Dropped ticks", "", 2, 1),
+    "dropped": ("Dropped ticks / frames", "", 2, 1),
     "published": ("Points published", "0/1", 1, 1),
     "two_view": ("Points from two views", "pts", 10, 1),
     "disagree": ("Views disagree", "slots", 5, 1),
@@ -56,6 +56,8 @@ def spec(name, labels=None):
             return "Tracker", (0, k), f"Tracker compute: {labels.get(cam, cam)}", "ms", 50, 1000
         if k.startswith("valid."):
             return "Tracker", (1, k), f"Valid points: {k[len('valid.'):]}", "pts", 10, 1
+        if k.startswith("fit."):
+            return "Tracker", (1.5, k), f"Pose fit: {k[len('fit.'):]}", "0-1", 0.2, 1
         order = list(TRACKER)
         title, unit, span, scale = TRACKER.get(k, (k, "", 1, 1))
         return "Tracker", (2 + (order.index(k) if k in order else 99), k), title, unit, span, scale

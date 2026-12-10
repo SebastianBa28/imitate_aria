@@ -6,7 +6,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 The robot station for an imitation-learning policy trained on human demos recorded with Meta Project Aria Gen2
 glasses: ORCA v2 right hand + Franka Panda arm + Luxonis OAK-D Pro camera(s), a live object tracker, the policy
-runner and a dashboard. Since 2026-12-09 this branch (`control`) holds only what nominal operation needs:
+runner and a station GUI. This branch, `control-fp` (2026-12-10), starts from `control` at 8623d74 (the last state
+before the chunk drawing, replan-every-N, goto/training-layout GUI, free wrist and tips IK) and replaces the CoTracker
+object tracker with FoundationPose, to deploy a policy trained on FoundationPose-processed demos. It holds only what
+nominal operation needs:
 
 - `packages/deploy/`: ROS 2 nodes, policy runner and the dashboard server (pixi env).
 - `packages/dashboard/web/`: the dashboard page (static, served by the station).
@@ -19,12 +22,13 @@ runner and a dashboard. Since 2026-12-09 this branch (`control`) holds only what
   (`arm_kinematics.py`, `panda_right.urdf` = a kinematics-only copy of the controller's `/paco/robot_description`;
   flange `right_link8` *is* `/right/arm/end_effector_pose`; only the dashboard's skeleton uses it).
 
-Elsewhere (do not bring back here unless asked): the data pipeline (Aria recording, `post_process.py`, `log.py`,
-the uv env) on `aina`/`in-scene`; training on `origin/imitation_learning_force` (dataset revision `292209e130`,
-robot frame); calibration (`packages/calibrate`: `calib-cams`, `calib-handeye`) and diagnostic tools
-(`tools/arm_response.py`, `bench_tracker.py`, `check_frames.py`, `focus_probe.py`) on `debug`, where components are
-reworked one at a time before being ported here; FoundationPose experiments on `foundationpose`. Unit tests were
-removed from this branch on 2026-12-09 (the user's choice).
+Elsewhere (do not bring back here unless asked): `control` (the CoTracker station, with the later patches) and
+`hard-coded` (control + scripted grasp, run recorder and analysis tools); the data pipeline (`packages/data`) on
+`main`; the FoundationPose proof of concept (`tools/fp_live.py`, `fp_scene.py`, `fp_capture.py`) on
+`foundationpose`, unrelated history (no merge base), ported here by hand. The branches `aina`, `in-scene`, `debug`,
+`imitation_learning*` and `tele-op` were deleted on 2026-12-10: the calibration tools (`calib-cams`, `calib-handeye`),
+diagnostic tools and training code that were on them are gone. Unit tests were removed on 2026-12-09 (the user's
+choice).
 
 The system was ported from rwr_system (ETH RWR course code), checked out at `~/rwr_system`. Look there for how
 the hand and arm were driven before (`src/hand_control/hand_control_node.py`,
@@ -52,18 +56,23 @@ builds).
   from `kernels/__init__.py`): the installed `kernels` package registers a setuptools `egg_info.writers` entry point
   that imports huggingface_hub before pixi has installed its new dependencies. Fix: `uv pip uninstall --python
   .pixi/envs/station/bin/python kernels`, then `pixi install -e station` again (it reinstalls kernels).
+  The same happens with `-e pose` (`.pixi/envs/pose/bin/python`).
+- **`pose` env**: FoundationPose's extensions are pip-built into it with `--no-deps` (`build-fp`) against its torch;
+  a torch upgrade breaks them (`_nvdiffrast_c...so: undefined symbol`): rebuild with `FORCE=1 pixi run -e pose
+  build-fp`. `pixi install -e pose` keeps them (checked 2026-12-10).
 
 ## Commands (`cd packages/deploy`; tasks set `ROS_DOMAIN_ID` themselves)
 
 ```bash
-pixi run --as-is -e station real-vision   # hand + camera(s) + tracker + policy node + station GUI (domain 7, real Franka)
+pixi run --as-is -e pose real-fp          # hand + camera(s) + FoundationPose tracker + policy + GUI (domain 7, real Franka)
+pixi run --as-is -e station real-vision   # the same with vision.backend: cotracker (the station env has no FoundationPose)
 pixi run --as-is -e hw real               # the same without the tracker; the hand moves to neutral on startup
 pixi run --as-is -e hw real calibrate:=true   # recalibrate the hand (fingers sweep full range)
 ROS_DOMAIN_ID=7 pixi run --as-is -e hw ros2 topic echo --once /right/arm/end_effector_pose   # arm link check
 ```
 
 Launch options (`launch/robot.launch.py`): `station:=false`, `policy:=false`, `calibrate:=true`,
-`tracker:=true|false` (default `auto` = `vision.enabled`). Everything runs against the real hardware (no mock
+`tracker:=true|false` (default `auto` = `vision.enabled`; which tracker = `vision.backend`). Everything runs against the real hardware (no mock
 nodes). No linter, formatter or tests are configured.
 
 ## Deploy architecture (`packages/deploy/`)
@@ -110,7 +119,22 @@ nodes). No linter, formatter or tests are configured.
   split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
-- **Object tracker** (`deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
+- **FoundationPose tracker** (`vision.backend: foundationpose`, the default here; `deploy/nodes/fp_tracker_node.py` +
+  ROS-free `deploy/vision/fp_tracker.py`, ported from the `foundationpose` branch's `tools/fp_live.py`): same four
+  topics as the CoTracker node below, so policy_node and the GUI are unchanged. Frames from oak_node's topics (it
+  never opens a camera). `init`: Grounding DINO + SAM 2 masks (the segmenter sits on the CPU and visits the GPU only
+  to segment: registration needs ~5 GB of the 8 GB), then `FoundationPose.register` of `config/meshes/<object>.obj`
+  (`vision.fp.objects`, one per prompt, in order); symmetric objects (cube 24, tray 2) are turned mesh-z-up
+  (`canonical_pose`) so slots stay on the same faces. Then every newest frame (≤ `vision.fp.max_fps`): `track_one`
+  per camera/object, fit = share of the rendered object confirmed by depth, multi-camera fit-weighted fusion.
+  Published: the fixed slots `config/meshes/<object>_points.npy` (from `tools/sample_mesh_points.py`: FPS over the
+  surface without the bottom face, 200 + 300) moved by the pose: every slot always valid (far side too; NaN only if
+  not registered, or `drop_weak`). "lost" = best fit < `fit_min` for `vision.lost_s`; FoundationPose keeps a pose, so
+  re-`init` by hand. Metrics add `fit.<prompt>` (charted). Measured on a replayed clip: ~20 Hz, 48 ms per frame for
+  both objects, cube jitter ~0.15 mm. Needs the `pose` env: CUDA 12.8 toolkit + FoundationPose's extensions
+  (nvdiffrast, pytorch3d, `mycpp`; `pixi run -e pose build-fp`), FoundationPose cloned at `third_party/FoundationPose`
+  (`FP_ROOT`, gitignored, weights in its `weights/`). Its modules resolve paths from their own files (no chdir).
+- **CoTracker tracker** (`vision.backend: cotracker`; `deploy/nodes/tracker_node.py` + ROS-free `deploy/vision/`): on `init` (`/tracker/command`,
   dashboard "Track objects") Grounding DINO + SAM 2 (`segment.py`) on each tracked camera's latest frame, then
   `queries.init_queries`: fixed slots per object (`vision.n_points` = [200 cube, 300 tray] = 500, the dataset
   layout), sampled inside the masks where depth is valid (+ cross-camera queries with two cameras). One
@@ -163,12 +187,12 @@ nodes). No linter, formatter or tests are configured.
 
 - **Cameras: OAK-D Pro** (`contract.CAMERAS` = `oak`, `oak_1`; `cameras.use: [oak_1]` = only oak_1 runs, label
   "Side"). Colour: the full sensor 2x2-binned (1352x1012, 4:3, ~63 x 50 deg) resized to 960x720 (width a multiple
-  of 16, or depth alignment kills the stream), fixed focus (`cameras.lens`: oak_1 at 116 with `focal_scale`
-  0.98502, 2026-12-08; refocusing needs `calib-cams` and `calib-handeye` from `debug`). Depth 640x400 stereo aligned
+  of 16, or depth alignment kills the stream), fixed focus (`cameras.lens` in `station.yaml`; refocusing needs
+  `calib-cams` and `calib-handeye`, which were on the deleted `debug` branch). Depth 640x400 stereo aligned
   to colour on the camera, IR projector 800 mA. Units pinned in `cameras.mxid` (`oak` = `18443010011AAA0F00`,
   `oak_1` = `19443010914B9A2E00`). Only one process can open an OAK; needs USB 3. In depthai 2.32 `dai.Device` needs
   a `DeviceInfo` from `getAllAvailableDevices()`. Calibration: `config/cam_world_calib.json` and
-  `config/world_base_calib.json` (Dec 8, from `debug`; recopy after recalibrating).
+  `config/world_base_calib.json` (recopy after recalibrating).
 - **ORCA hand**: `/dev/ttyACM0`/`ACM1` (`port: auto`), `root:dialout` (the station account is in `dialout`; a new
   group needs all sessions to end, or a reboot; meanwhile `sg dialout -c "<cmd>"`). `config/orca/calibration.yaml`
   is gitignored; back it up outside git (`~/orca_calibration_backups/`). hand_node refuses to start without it unless

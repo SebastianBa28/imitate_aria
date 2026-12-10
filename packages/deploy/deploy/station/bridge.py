@@ -26,7 +26,7 @@ ROBOT_MODES = {0: "other", 1: "idle", 2: "move", 3: "guiding", 4: "reflex", 5: "
                6: "error recovery"}
 # tracker_node's per-tick metrics that are worth a chart (the rest are tick counters and epoch timestamps:
 # tick, t_start, t_end, t_frame.<cam>). Keys after flattening one level ("compute.oak_1", "valid.rubiks cube").
-TRACKER_CHART_KEYS = ("compute.", "valid.", "lag", "dropped", "published", "two_view", "disagree")
+TRACKER_CHART_KEYS = ("compute.", "valid.", "fit.", "lag", "dropped", "published", "two_view", "disagree")
 
 
 class EventLog:
