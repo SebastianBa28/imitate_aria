@@ -153,6 +153,8 @@ def build(conf, sim_conf=None):
     # --- table (its top is the calibrated board plane)
     calib = load_calibration(conf)
     z_table = table_height(calib, sc["table"]["board_z_m"])
+    if sc["table"].get("z") is not None:     # a fixed table top instead (a dataset's own robot frame)
+        z_table = float(sc["table"]["z"])
     tx, ty = sc["table"]["size"]
     cx, cy = sc["table"]["center"]
     wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[tx / 2, ty / 2, 0.02],
