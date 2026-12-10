@@ -89,6 +89,8 @@ class StationBridge(Node):
         else:
             events.add("warn", "station", "franka_msgs not built (pixi run build-msgs): no arm robot mode")
         self.create_subscription(String, contract.POLICY_STATE, self.on_policy_state, LATCHED_QOS)
+        self.policy_debug = None      # (t received, the newest /policy/debug dict)
+        self.create_subscription(String, contract.POLICY_DEBUG, self.on_policy_debug, 10)
         for cam in self.cameras:
             for kind, topic in (("color", contract.camera_color(cam)), ("depth", contract.camera_depth(cam))):
                 self.create_subscription(Image, topic, self.image_to(f"{cam}.{kind}", topic), SENSOR_QOS)
@@ -216,6 +218,19 @@ class StationBridge(Node):
         xyz, obj_id = points_from_msg(msg)
         with self._lock:
             self.objects = (t, stamp_to_sec(msg.header.stamp), xyz, obj_id)
+
+    def on_policy_debug(self, msg):
+        try:
+            d = json.loads(msg.data)
+        except ValueError:
+            return
+        with self._lock:
+            self.policy_debug = (time.time(), d)
+
+    def latest_policy_debug(self):
+        """(t received, dict) of the newest /policy/debug, or None."""
+        with self._lock:
+            return self.policy_debug
 
     def latest_objects(self):
         """(t received, stamp, xyz, obj_id) of the newest object points, or None."""

@@ -339,7 +339,11 @@ class CamerasDock(StationCard):
         return {"objects": objects, "prompts": ctx.prompts,
                 "arm_pos": fresh("arm.pos"), "arm_quat": fresh("arm.quat"), "hand_q": fresh("hand.q"),
                 "policy_arm": fresh("policy.arm"), "policy_status": ctx.policy_status(),
-                "robot_hand": ctx.robot_hand, "now": now}
+                "robot_hand": ctx.robot_hand, "now": now, "policy_debug": self._policy_debug(now)}
+
+    def _policy_debug(self, now):
+        d = self.ctx.bridge.latest_policy_debug()
+        return None if d is None or now - d[0] > STALE_S else d[1]
 
     def refresh(self, now):
         if not self.views:

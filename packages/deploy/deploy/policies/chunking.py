@@ -59,3 +59,71 @@ class TemporalEnsembler:
             return 0.0
         P = np.stack(pts)
         return float(np.max(np.linalg.norm(P - P.mean(0), axis=-1)))
+
+
+class ChunkPlayer:
+    """Plays predicted plans step by step (deploy_fingertip_policies.md section 5: `chunk:5,5,3`, the closed-loop
+    tests' executor; the reference palm_track.py was not available, so this is a reading of its description).
+
+    One step per policy tick. A plan (T, K, 3) predicted at a tick holds the targets for the next T ticks.
+    - execute: a new plan every `execute` ticks (the first at once).
+    - anchor: the plan is shifted so its first step starts at the current keypoints, the shift fading out
+      linearly over its first `anchor` steps (0 = no anchoring).
+    - cross: a new plan is blended in over `cross` ticks (weight 1/(cross+1) .. 1) against the previous plan at
+      the same time; 0 = it replaces the previous one at once.
+    need_plan() says when act() must predict; add() hands the plan over; step() gives this tick's target."""
+
+    def __init__(self, execute=5, anchor=5, cross=3):
+        self.execute, self.anchor, self.cross = int(execute), int(anchor), int(cross)
+        if self.execute < 1:
+            raise ValueError("chunk.execute must be >= 1")
+        self.reset()
+
+    def reset(self):
+        self.plan = self.prev = None        # (plan (T,K,3), steps played)
+        self.since = 0                      # ticks since the current plan came in
+
+    def need_plan(self):
+        return self.plan is None or self.since >= self.execute
+
+    def _anchored(self, plan, now):
+        plan = np.asarray(plan, dtype=np.float64).copy()
+        if self.anchor > 0 and now is not None:
+            off = np.asarray(now, dtype=np.float64) - plan[0]
+            n = min(self.anchor, len(plan))
+            w = 1.0 - np.arange(n) / self.anchor              # 1 at step 0 -> 1/anchor
+            plan[:n] += w[:, None, None] * off[None]
+        return plan
+
+    def add(self, plan, now=None):
+        """A new plan (T, K, 3) for the next T ticks; now (K, 3) = the current keypoints (for anchoring)."""
+        self.prev = self.plan if self.cross > 0 else None
+        self.plan = [self._anchored(plan, now), 0]
+        self.since = 0
+
+    @staticmethod
+    def _take(entry):
+        plan, i = entry
+        return plan[min(i, len(plan) - 1)]
+
+    def step(self):
+        """This tick's (K, 3) target; advances the plans by one step."""
+        if self.plan is None:
+            return None
+        tgt = self._take(self.plan)
+        if self.prev is not None and self.since < self.cross:
+            w = (self.since + 1) / (self.cross + 1)
+            tgt = w * tgt + (1 - w) * self._take(self.prev)
+            self.prev[1] += 1
+        else:
+            self.prev = None
+        self.plan[1] += 1
+        self.since += 1
+        return tgt
+
+    def remaining(self):
+        """The current plan from this tick on (for drawing)."""
+        if self.plan is None:
+            return None
+        plan, i = self.plan
+        return plan[min(i, len(plan) - 1):]

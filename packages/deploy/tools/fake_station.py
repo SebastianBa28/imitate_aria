@@ -193,6 +193,8 @@ class FakeStation(Node):
         vc = self.conf.get("vision") or {}
         self.prompts = list(vc.get("prompts") or ["object 0", "object 1"])
         n_points = list(vc.get("n_points") or [200, 300])
+        # vision.backend foundationpose: every slot always valid (mesh slots moved by a pose); cotracker: ~5 % lost
+        self.loss = 0.0 if vc.get("backend", "foundationpose") == "foundationpose" else 0.05
         centers = list(FALLBACK_CENTERS)
         cam = next((c for c in self.cameras if c in self.cams), None)
         if cam is not None:                    # lift pixel blobs of the first camera onto the table (base z = 0.03)
@@ -237,8 +239,8 @@ class FakeStation(Node):
     def tick_objects(self):
         t_start = time.time()
         rng = np.random.default_rng()
-        xyz = self.obj_xyz + rng.normal(0, 0.001, self.obj_xyz.shape)       # 1 mm jitter, ~5 % lost per tick
-        xyz[rng.random(len(xyz)) < 0.05] = np.nan
+        xyz = self.obj_xyz + rng.normal(0, 0.001, self.obj_xyz.shape)       # 1 mm jitter, self.loss lost per tick
+        xyz[rng.random(len(xyz)) < self.loss] = np.nan
         published = self.tracking
         if published:
             self.points_pub.publish(points_msg(to_stamp(t_start), contract.ARM_FRAME, xyz, self.obj_id))

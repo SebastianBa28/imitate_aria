@@ -14,7 +14,7 @@ in registration order, initially `default`.
 
 data keys: objects = (t_recv, stamp, xyz (N, 3) base frame NaN = lost, obj_id (N,)) | None; prompts = [names] in
 obj_id order; arm_pos (3,) / arm_quat (4,) | None (measured flange pose); hand_q (17,) | None; policy_arm (3,) |
-None (the policy's flange target); policy_status: str | None; robot_hand: kinematics RobotHand; now: wall time s.
+None (the policy's flange target); policy_debug: the newest /policy/debug dict | None; policy_status: str | None; robot_hand: kinematics RobotHand; now: wall time s.
 """
 from dataclasses import dataclass, field
 
@@ -238,4 +238,37 @@ def robot_keypoints(cam, data):
         uv = project_base(cam, tgt)[0]
         if np.isfinite(uv).all():
             out.append(Marker(uv, "target", TARGET_COLOR, "x", 16))
+    return out
+
+
+_TIP_COLORS = np.array([(255, 80, 80, 255), (255, 200, 0, 255), (80, 220, 80, 255), (0, 200, 255, 255),
+                        (200, 120, 255, 255)], np.uint8)       # thumb, index, middle, ring, pinky
+
+
+@overlay("Policy plan")
+def policy_plan(cam, data):
+    """Preview / Running: each fingertip's predicted path over the current plan (the policy's `chunk`, fading
+    towards its end), this tick's targets (x) and the measured fingertips (o)."""
+    d = data.get("policy_debug")
+    if not d or data.get("policy_status") not in ("preview", "running"):
+        return []
+    out = []
+    chunk = d.get("chunk")
+    if chunk is not None:
+        C = np.asarray(chunk, np.float64)
+        if C.ndim == 3 and C.shape[1] >= 5:
+            for f in range(5):
+                uv = project_base(cam, C[:, f])
+                col = tuple(int(c) for c in _TIP_COLORS[f][:3])
+                out.append(Polyline(uv, col + (200,), 2.0))
+                alpha = np.linspace(255, 60, len(uv)).astype(np.uint8)
+                cols = np.repeat(_TIP_COLORS[f][None], len(uv), 0)
+                cols[:, 3] = alpha
+                out.append(Points(uv, cols, 4))
+    tgt = d.get("target")
+    if tgt is not None:
+        out.append(Points(project_base(cam, np.asarray(tgt, np.float64)[:5]), _TIP_COLORS, 12, "x"))
+    now = d.get("keypoints_now")
+    if now is not None:
+        out.append(Points(project_base(cam, np.asarray(now, np.float64)[:5]), _TIP_COLORS, 8, "o"))
     return out

@@ -126,6 +126,27 @@ class HandScaler:
         return pts
 
 
+def _kabsch(A, B):
+    """(R, t) minimising sum |R a + t - b|^2 over corresponding rows of A, B (N, 3)."""
+    ca, cb = A.mean(0), B.mean(0)
+    U, _, Vt = np.linalg.svd((A - ca).T @ (B - cb))
+    D = np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))])
+    R = Vt.T @ D @ U.T
+    return R, cb - R @ ca
+
+
+def _limit_rotation(R_from, R_to, max_rad):
+    """R_to, or the rotation max_rad from R_from towards it (geodesic) if R_to is farther."""
+    dR = R_from.T @ R_to
+    ang = float(np.arccos(np.clip((np.trace(dR) - 1) / 2, -1, 1)))
+    if max_rad is None or ang <= max_rad or ang < 1e-9:
+        return R_to, ang
+    w = np.array([dR[2, 1] - dR[1, 2], dR[0, 2] - dR[2, 0], dR[1, 0] - dR[0, 1]]) / (2 * np.sin(ang))
+    K = np.array([[0, -w[2], w[1]], [w[2], 0, -w[0]], [-w[1], w[0], 0]])
+    a = max_rad
+    return R_from @ (np.eye(3) + np.sin(a) * K + (1 - np.cos(a)) * K @ K), ang
+
+
 class RobotHand:
     """The mounted ORCA: its keypoints from the measured state, and keypoint targets -> commands.
 
@@ -199,3 +220,37 @@ class RobotHand:
         res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=self.wrist_q)
         T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
+
+    def solve_tips(self, targets, q_prev, T_base_palm, wrist_meas=None, iters=2, max_rot_rad=None):
+        """Fingertip-only targets (>= 5, 3; rows 5+ ignored), base frame -> the palm pose AND the finger joints
+        (deploy_fingertip_policies.md option A). -> (flange_pos, flange_quat, hand_q (17,), tip errors (5,) m,
+        T_base_palm target, palm rotation asked for (rad)).
+
+        The rigid motion that best maps the hand's fingertips at q_prev (in the palm frame, human-sized like the
+        policy's inputs) onto the targets (Kabsch, 5 points) gives the palm target; its rotation away from
+        T_base_palm (the current, measured palm pose) is limited to max_rot_rad per call (the fit is noisy when
+        the fingers close); the translation then puts the fingertips' centroid on the targets'. The fingers are
+        solved in that palm frame (HandIK), and the fit is repeated `iters` times with the new finger shape. No
+        state between calls: everything starts from the measured palm and q_prev. The wrist is commanded at the
+        fixed wrist_q; the flange goes through arm.T_flange_mount at wrist_meas (measured), else wrist_q."""
+        tgt = np.asarray(targets, dtype=np.float64)[:5]
+        if not np.isfinite(tgt).all():
+            raise ValueError("fingertip targets contain NaN")
+        T_cur = np.asarray(T_base_palm, dtype=np.float64)
+        q = np.asarray(q_prev if q_prev is not None else hand.NEUTRAL_RAD, dtype=np.float64).copy()
+        q[_WRIST_I] = self.wrist_q
+        T, ang, res = T_cur, 0.0, None
+        for _ in range(1 + max(0, int(iters))):
+            tips = self.scaler.orca_to_human(orca_keypoints(q, self.model))[:5]     # palm frame, this finger shape
+            R, _ = _kabsch(tips, tgt)
+            R, ang_i = _limit_rotation(T_cur[:3, :3], R, max_rot_rad)
+            ang = ang_i if res is None else ang
+            T = np.eye(4)
+            T[:3, :3] = R
+            T[:3, 3] = tgt.mean(0) - R @ tips.mean(0)
+            res = self.ik.solve(self.scaler.human_to_orca(transform_points(np.linalg.inv(T), tgt)), q_start=q,
+                                wrist_q=self.wrist_q)
+            q = res.q
+        wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
+        T_base_flange = T @ np.linalg.inv(self.flange_to_palm(wrist_geom))
+        return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error, T, ang

@@ -109,31 +109,57 @@ vision:                             # object tracker (GPU)
 policy:
   hz: 10
   plugin: deploy.policies.point_track:PointTrackPolicy   # module:Class implementing deploy.policies.base.Policy
-  checkpoint: checkpoints/dec9_raw_ours_best.pt   # train.py state_dict (origin/imitation_learning_force: robot frame, no
-                                           # normalisation, 8 keypoints); checkpoints/ is gitignored
-                                           # (AINA: checkpoints/aina_best.pt + module deploy.policies.models.aina:AinaPolicy)
+  # Dec 10 fingertip policies (AINA, 5 fingertips, FoundationPose object points; USB deploy_fingertip_policies.md).
+  # Closed-loop pre-grasp success (kinematic, 50 scenes): fp_overhead_tips ep1900 76 %, fp_final_tips ep200 64 %
+  # strict / 92 % calibrated; their aina_best.pt (= tips_aina_best / wrist_aina_best) 46 % / 62 %. checkpoints/ is
+  # gitignored. The Dec 9 8-keypoint models need keypoints: 8, object_slots: random, chunk.mode: ensemble.
+  checkpoint: checkpoints/fp_overhead_tips_aina_ep1900.pt
+  #checkpoint: checkpoints/fp_final_tips_aina_ep200.pt
   uses_arm: true
   stale_s: 0.2                      # policy stops if the hand state is older than this
   model:                            # PointTrackPolicy (deploy/policies/point_track.py): must match the training
     # the network: deploy.policies.vn_transformer:Policy (train.py: policy_*.pt) or
     # deploy.policies.models.aina:AinaPolicy (aina_fit.py: aina_*.pt, normalisation stored in the checkpoint).
     # Held-out error (5 episodes, 3 s chunk): policy_best.pt 11.8 cm, aina_best.pt 12.4 cm, stay still 17.5 cm
-    module: deploy.policies.vn_transformer:Policy
-    keypoints: 8                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order)
+    module: deploy.policies.models.aina:AinaPolicy
+    keypoints: 5                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order)
     t_in: 10                        # history ticks
     t_out: 30                       # predicted ticks (3 s at policy.hz)
-    n_obj_points: 500               # object points the model sees, picked at Start from the tracked slots
+    n_obj_points: 500               # object points the model sees
+    object_slots: ordered           # ordered = the tracker's points as they are (FoundationPose mesh slots, 200 cube +
+                                    # 300 tray, the fingertip policies' layout); random = n_obj_points picked at Start
+                                    # among the valid ones (CoTracker models)
     stats: null                     # a stats.pt (mean/std) if trained normalised; null = the checkpoint's own
                                     # mean/std if it has them (aina_*.pt), else raw metres
     frame: robot                    # the model's frame: only the robot base frame (log.py --robot-frame data)
     seed: 0
     kwargs: {}                      # extra network arguments (vn_transformer: layers, heads; defaults 4, 4)
     allow_random_weights: false     # true only to test the plumbing without a checkpoint (never on the real robot)
-  min_valid: [30, 50]               # Start refuses with fewer tracked points per object
+  min_valid: [200, 300]             # Start refuses with fewer tracked points per object (FoundationPose: all of them)
   hand_scale: {s_palm: 1.0, s_finger: [1.0, 1.0, 1.0, 1.0, 1.0]}   # human hand = ORCA x scale (1 = same size)
-  retarget: {wrist_deg: -9.75, ik_posture_weight: 0.0}                # the fixed ORCA wrist angle (the arm takes all palm
-                                                                      # pitch; RobotHand.solve); HandIK posture cost
-  chunk: {window_s: 1.0, k: 0.5, lookahead_s: 0.8}                    # chunk blending (deploy/policies/chunking.py)
+  retarget: {wrist_deg: -9.75, ik_posture_weight: 0.0, tips_max_rot_deg: 5.0, tips_iters: 2}
+  # wrist_deg: the fixed ORCA wrist angle (the arm takes all palm pitch); ik_posture_weight: HandIK posture cost;
+  # tips_*: 5-fingertip models (RobotHand.solve_tips): palm rotation limit per tick, fit/finger rounds
+  chunk:                            # deploy/policies/chunking.py
+    mode: player                    # player (ChunkPlayer: the fingertip policies' closed-loop tests, 5/5/3) | ensemble
+    execute: 5                      # player: a new plan every 5 ticks
+    anchor: 5                       # player: plan shifted onto the current fingertips, fading out over 5 steps
+    cross: 3                        # player: a new plan blended in over 3 ticks
+    window_s: 1.0                   # ensemble: chunks younger than this are blended
+    k: 0.5                          # ensemble: weight exp(-k * age / dt)
+    lookahead_s: 0.8                # ensemble: target time ahead of now
+  safety:
+    tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
+                                    # -0.015 in the training data's calibration, so 1 cm above it
+  carry:                            # pre-grasp detection (shown as "phase: ..." and metric policy.pregrasp)
+    attach: false                   # true: once pre-grasp is seen, the cube points move with the palm until released
+                                    # over the tray (the data pipeline's attachment); false: keep the tracker's cube
+    pregrasp_centre_m: 0.04         # fingertip centre within this of the cube centre ...
+    pregrasp_surface_m: 0.015       # ... and >= 3 fingertips within this of its surface ...
+    pregrasp_ticks: 2               # ... for this many ticks
+    release_open_ratio: 1.3         # attached: released when over the tray and the fingertips opened by this factor
+    cube_index: 0                   # vision.prompts order
+    tray_index: 1
 
 station:
   gui_hz: 30                        # native GUI (deploy/station/app.py) refresh rate

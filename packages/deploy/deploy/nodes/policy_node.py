@@ -225,6 +225,12 @@ class PolicyNode(Node):
 
         if self.status in ("running", "preview"):
             self.publish_debug(arm_t)
+            # a policy with phases (PointTrackPolicy's carry phases) reports them in `note`
+            note = getattr(self.policy, "note", None)
+            if note and self.message != f"phase: {note}":
+                self.message = f"phase: {note}"
+                self.get_logger().info(self.message)
+                self.publish_state()
         self.publish_metrics(latency_ms, loop_hz, hand_clip, arm_clip, info)
         stamp = self.get_clock().now().to_msg()
         hand_msg = joint_state_msg(stamp, hand.JOINT_NAMES, self.last_hand)

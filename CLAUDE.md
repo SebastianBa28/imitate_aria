@@ -119,6 +119,20 @@ nodes). No linter, formatter or tests are configured.
   split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
+- **Dec 10 fingertip policies** (in use; spec = `deploy_fingertip_policies.md` on the USB stick, not in the repo):
+  AINA, `keypoints: 5`, trained on FoundationPose object points. `checkpoints/fp_overhead_tips_aina_ep1900.pt`
+  (default, 76 % kinematic pre-grasp success) or `fp_final_tips_aina_ep200.pt`; their `aina_best.pt` (copied as
+  `tips_aina_best.pt` = fp_final, `wrist_aina_best.pt` = fp_overhead, both fingertip models) scored worse. What the
+  5-fingertip path does: `object_slots: ordered` (the tracker's 500 mesh slots as they are; Start needs all valid);
+  `chunk.mode: player` (`chunking.ChunkPlayer` execute 5 / anchor 5 / cross 3, our reading of the training repo's
+  `palm_track.py`, which we don't have); `RobotHand.solve_tips` (Kabsch fit of the hand's fingertips at the last
+  command onto the targets → palm pose, rotation limited to `retarget.tips_max_rot_deg` per tick from the measured
+  palm, fingers by HandIK in that frame; the arm moves); `safety.tip_floor_z` −0.005 (table ≈ −0.015 in the data);
+  `carry` pre-grasp detector (`phase: approach|pregrasp|attach|carry|released` in the policy message; `attach: true`
+  moves the cube points with the palm while carried, off by default); Home for 5-keypoint/player = the home pose
+  directly. GUI overlay "Policy plan" (camera card) draws `/policy/debug` `chunk`/`target`. Open: `hand_scale` is
+  identity (the spec wants human-sized fingertips; no scale given), the parity test against the training repo's
+  `metrics.load_predictor` (not on this machine), grasp/carry/release untested.
 - **FoundationPose tracker** (`vision.backend: foundationpose`, the default here; `deploy/nodes/fp_tracker_node.py` +
   ROS-free `deploy/vision/fp_tracker.py`, ported from the `foundationpose` branch's `tools/fp_live.py`): same four
   topics as the CoTracker node below, so policy_node and the GUI are unchanged. Frames from oak_node's topics (it
