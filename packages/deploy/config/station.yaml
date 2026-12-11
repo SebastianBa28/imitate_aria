@@ -125,7 +125,11 @@ policy:
     # deploy.policies.models.aina:AinaPolicy (aina_fit.py: aina_*.pt, normalisation stored in the checkpoint).
     # Held-out error (5 episodes, 3 s chunk): policy_best.pt 11.8 cm, aina_best.pt 12.4 cm, stay still 17.5 cm
     module: deploy.policies.models.aina:AinaPolicy
-    keypoints: 5                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order)
+    keypoints: 5                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order); or a
+                                    # name as in imitate-il IL_HANDS: tips | all8 | palm (wrist + knuckles; needs grasp)
+    grasp: false                    # true = the model has a grasp head (imitate-il IL_GRASP=1): the fingers follow
+                                    # its flag (policy.grasp); the checkpoint's own record must agree
+    object_ids: null                # [200, 300] for a model trained with object-ID codes (imitate-il IL_OBJ_ID=1)
     t_in: 10                        # history ticks
     t_out: 30                       # predicted ticks (3 s at policy.hz)
     n_obj_points: 500               # object points the model sees
@@ -165,7 +169,22 @@ policy:
   safety:
     tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
                                     # -0.015 in the training data's calibration, so 1 cm above it
+  grasp:                            # grasp-flag policies (policy.model.grasp: true; PointTrackPolicy._grasp_update)
+    close_above: 0.6                # start closing when the flag's probability at this tick reaches this ...
+    open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
+    lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
+    close_s: 1.0                    # open -> closed over this time (the sim's scripted grasp)
+    open_s: 1.0
+    open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (the sim's OPEN, 823f0e0)
+      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 0, thumb_dip: 0, index_abd: 0, index_mcp: 0, index_pip: 0,
+       middle_abd: 0, middle_mcp: 0, middle_pip: 0, ring_abd: 0, ring_mcp: 0, ring_pip: 0,
+       pinky_abd: 0, pinky_mcp: 0, pinky_pip: 0}
+    closed:                         # the sim's "fist" (its CLOSED; scripted_pick.py also tried wrap / pinch)
+      {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 70, thumb_dip: 70, index_abd: 0, index_mcp: 90, index_pip: 90,
+       middle_abd: 0, middle_mcp: 90, middle_pip: 90, ring_abd: 0, ring_mcp: 90, ring_pip: 90,
+       pinky_abd: 0, pinky_mcp: 90, pinky_pip: 90}
   carry:                            # pre-grasp detection (shown as "phase: ..." and metric policy.pregrasp)
+    trigger: pregrasp               # pregrasp = the detector below; grasp = the policy's grasp flag (hand closed)
     attach: false                   # true: once pre-grasp is seen, the cube points move with the palm until released
                                     # over the tray (the data pipeline's attachment); false: keep the tracker's cube
     pregrasp_centre_m: 0.04         # fingertip centre within this of the cube centre ...

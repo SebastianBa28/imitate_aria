@@ -25,11 +25,21 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
                       retarget/human-to-orca branch: human ranges, rest/smoothness pulls, thumb prior + curl);
                       plain = HandIK on the tips alone. hand_scale.file = the fitted human hand (knuckle-anchored
                       HandScaler): the model sees human-sized fingertips, targets are scaled back to the ORCA.
+  command (3 palm points + grasp) = palm + grasp policies (policy.model.keypoints: palm, grasp: true; imitate-il
+                      aina_fit.py IL_HANDS=palm IL_GRASP=1): RobotHand.solve_palm puts the palm on the predicted
+                      triangle (flange as for 8 keypoints, wrist fixed); the fingers are not predicted but follow the
+                      grasp flag: its probability goes through the same chunk executor as the points (so it is read
+                      at the same plan step, optionally policy.grasp.lead_steps ahead), a hysteresis (close_above / open_below)
+                      decides closing vs opening, and a grip value ramps 0..1 over close_s / open_s between the
+                      open and closed postures (policy.grasp). The flag is the training data's: 1 from the closing
+                      onset to the last frame before the opening starts (imitate-data grasp_source: hand).
   grasp phases      = policy.carry: a pre-grasp detector on the cube points (fingertip centre within
                       pregrasp_centre_m of the cube centre and >= 3 tips within pregrasp_surface_m of its surface,
                       for pregrasp_ticks ticks; as in the closed-loop tests). attach: true = from then on the cube
                       points move rigidly with the palm (the data pipeline attaches the cube to the hand while
                       carried) until released (cube over the tray and the fingertips opened). Off by default.
+                      carry.trigger: grasp = the grasp flag (hand fully closed) starts the carry instead of the
+                      pre-grasp detector (palm + grasp policies).
 policy_node then applies its usual clamps (hand ROMs, arm workspace).
 
 The model's frame must be the robot base frame (policy.model.frame: robot); a fixed T_model_base can be given
@@ -44,7 +54,20 @@ from deploy.policies.base import Action, Policy
 from deploy.policies.chunking import ChunkPlayer, TemporalEnsembler
 from kinematics import hand
 from kinematics.hand_ik import HandIK
-from kinematics.hand_points import HandScaler, RobotHand, transform_points
+from kinematics.hand_points import PALM, HandScaler, RobotHand, keypoint_indices, transform_points
+
+
+def _posture(spec, default):
+    """policy.grasp open / closed: joint name -> degrees (missing joints from hand.NEUTRAL_DEG) -> (17,) rad."""
+    if spec is None:
+        return np.asarray(default, dtype=np.float64).copy()
+    unknown = set(spec) - set(hand.JOINT_NAMES)
+    if unknown:
+        raise ValueError(f"policy.grasp posture: unknown joints {sorted(unknown)}")
+    q = hand.NEUTRAL_RAD.copy()
+    for name, deg in spec.items():
+        q[hand.JOINT_NAMES.index(name)] = np.deg2rad(float(deg))
+    return hand.clamp_rad(q)
 
 
 class PointTrackPolicy(Policy):
@@ -56,9 +79,15 @@ class PointTrackPolicy(Policy):
         mc = pc.get("model") or {}
         if not pc.get("uses_arm", True):
             raise ValueError("PointTrackPolicy needs the arm pose (policy.uses_arm: true): keypoints are in the robot frame")
-        self.k = int(mc.get("keypoints", 8))
-        if self.k not in (5, 8):
-            raise ValueError(f"policy.model.keypoints {self.k}: 5 (fingertips) or 8 (+ wrist, knuckles)")
+        self.idx = list(keypoint_indices(mc.get("keypoints", 8)))   # indices into the 8 keypoints
+        self.k = len(self.idx)
+        self.palm_only = tuple(self.idx) == PALM
+        if self.idx not in (list(range(8)), list(range(5))) and not self.palm_only:
+            raise ValueError(f"policy.model.keypoints {self.idx}: 8, 5 (fingertips) or palm (wrist + knuckles)")
+        self.grasp = bool(mc.get("grasp", False))
+        if self.palm_only and not self.grasp:
+            raise ValueError("policy.model.keypoints palm needs a grasp head (policy.model.grasp: true): "
+                             "nothing would move the fingers")
         self.t_in = int(mc.get("t_in", 10))
         self.t_out = int(mc.get("t_out", 30))
         self.n_obj = int(mc.get("n_obj_points", 500))
@@ -120,7 +149,23 @@ class PointTrackPolicy(Policy):
         self.lookahead = float(cc.get("lookahead_s", self.dt))
         self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
         self.player = ChunkPlayer(cc.get("execute", 5), cc.get("anchor", 5), cc.get("cross", 3))
+        self.grasp_player = ChunkPlayer(cc.get("execute", 5), 0, cc.get("cross", 3))   # the grasp flag, same timing
+        self.grasp_ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
+        gp = pc.get("grasp") or {}
+        self.g_on, self.g_off = float(gp.get("close_above", 0.6)), float(gp.get("open_below", 0.4))
+        if not 0.0 <= self.g_off <= self.g_on <= 1.0:
+            raise ValueError(f"policy.grasp: need 0 <= open_below ({self.g_off}) <= close_above ({self.g_on}) <= 1")
+        self.g_close_s, self.g_open_s = float(gp.get("close_s", 1.0)), float(gp.get("open_s", 1.0))
+        self.g_lead = int(gp.get("lead_steps", 0))
+        self.q_open = _posture(gp.get("open"), hand.NEUTRAL_RAD)
+        self.q_closed = _posture(gp.get("closed"), hand.NEUTRAL_RAD)
+        self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
         gc = pc.get("carry") or {}
+        self.carry_trigger = gc.get("trigger", "pregrasp")
+        if self.carry_trigger not in ("pregrasp", "grasp"):
+            raise ValueError(f"policy.carry.trigger {self.carry_trigger!r}: pregrasp or grasp")
+        if self.carry_trigger == "grasp" and not self.grasp:
+            raise ValueError("policy.carry.trigger grasp needs a grasp policy (policy.model.grasp: true)")
         self.carry_attach = bool(gc.get("attach", False))
         self.pg_centre = float(gc.get("pregrasp_centre_m", 0.04))
         self.pg_surface = float(gc.get("pregrasp_surface_m", 0.015))
@@ -134,7 +179,7 @@ class PointTrackPolicy(Policy):
 
     # --- helpers --------------------------------------------------------------------------
     def _keypoints(self, obs):
-        pts = self.robot.keypoints(obs.arm_pos, obs.arm_quat, obs.hand_q, human=self.human_scale)[:self.k]
+        pts = self.robot.keypoints(obs.arm_pos, obs.arm_quat, obs.hand_q, human=self.human_scale)[self.idx]
         return transform_points(self.T_model_base, pts)
 
     def _objects(self, obs):
@@ -164,7 +209,8 @@ class PointTrackPolicy(Policy):
     def _floor(self, target):
         if self.tip_floor_z is not None and target is not None:
             target = np.array(target, dtype=np.float64)
-            target[:5, 2] = np.maximum(target[:5, 2], self.tip_floor_z)
+            n = min(5, len(target)) if not self.palm_only else len(target)   # fingertips, or the palm points
+            target[:n, 2] = np.maximum(target[:n, 2], self.tip_floor_z)
         return target
 
     def _carry(self, obs, tips_now, T_palm):
@@ -191,6 +237,8 @@ class PointTrackPolicy(Policy):
         centre = pts.mean(0)
         d_surf = np.min(np.linalg.norm(tips_now[:, None] - pts[None], axis=-1), axis=1)
         pre = np.linalg.norm(tips_now.mean(0) - centre) <= self.pg_centre and int((d_surf <= self.pg_surface).sum()) >= 3
+        if self.carry_trigger == "grasp":            # the policy's own grasp: the hand fully closed
+            pre = self.g_closing and self.grip >= 1.0
         self.pg_count = self.pg_count + 1 if pre else 0
         if self.pg_count >= self.pg_ticks:
             if self.carry_attach:
@@ -222,6 +270,9 @@ class PointTrackPolicy(Policy):
         self.obj_hist = deque([obj] * self.t_in, maxlen=self.t_in)
         self.ensembler.reset()
         self.player.reset()
+        self.grasp_player.reset()
+        self.grasp_ensembler.reset()
+        self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
         self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
         self.attached, self.pg_count, self.cube_in_palm = None, 0, None
         if self.h2o is not None:          # smoothness starts from the measured fingers, not the last run
@@ -235,31 +286,49 @@ class PointTrackPolicy(Policy):
         kp_base = self.robot.keypoints(obs.arm_pos, obs.arm_quat, obs.hand_q, human=self.human_scale)
         n_valid = self._objects(obs)
         pregrasp, phase = self._carry(obs, kp_base[:5], T_palm)
-        kp = transform_points(self.T_model_base, kp_base[:self.k])
+        kp = transform_points(self.T_model_base, kp_base[self.idx])
         self.hand_hist.append(kp)
         self.obj_hist.append(transform_points(self.T_model_base, self.last_obj))
-        infer_ms, chunk = 0.0, None
+        infer_ms, chunk, g_chunk = 0.0, None, None
         if self.mode == "ensemble" or self.player.need_plan():
             t_pred = time.perf_counter()
-            chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
+            if self.grasp:
+                chunk, g_chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist), with_grasp=True)
+            else:
+                chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist))
             infer_ms = 1e3 * (time.perf_counter() - t_pred)
             chunk = transform_points(self.T_base_model, chunk.reshape(-1, 3)).reshape(chunk.shape)
+            if g_chunk is not None:       # read lead_steps ahead: shift the flag plan, last value held
+                g_chunk = np.concatenate([g_chunk[self.g_lead:], np.repeat(g_chunk[-1:], min(self.g_lead, len(g_chunk)))])
+                g_chunk = g_chunk[:, None, None]                          # (T, 1, 1): the executors' layout
         if self.mode == "ensemble":
             self.ensembler.add(obs.t, chunk, self.dt)
             tau = obs.t + self.lookahead
             target = self.ensembler.query(tau)
             spread = self.ensembler.spread(tau)
             plan = chunk
+            if g_chunk is not None:
+                self.grasp_ensembler.add(obs.t, g_chunk, self.dt)
+            g_now = self.grasp_ensembler.query(tau) if self.grasp else None
         else:
             if chunk is not None:
-                self.player.add(chunk, kp_base[:self.k])
+                self.player.add(chunk, kp_base[self.idx])
+                if g_chunk is not None:
+                    self.grasp_player.add(g_chunk)
             plan = self.player.remaining()
             target = self.player.step()
+            g_now = self.grasp_player.step() if self.grasp else None
             spread = 0.0
+        if g_now is not None:
+            self._grasp_update(float(np.asarray(g_now).reshape(-1)[0]))
         target = self._floor(target)
         wrist_meas = obs.hand_q[self.robot.wrist_index]
         rot_deg = 0.0
-        if self.k >= 8:
+        if self.palm_only:
+            q_hand = (1.0 - self.grip) * self.q_open + self.grip * self.q_closed
+            pos, quat, q, _ = self.robot.solve_palm(target, q_hand, wrist_meas=wrist_meas, human=self.human_scale)
+            tip_err = np.zeros(5)
+        elif self.k >= 8:
             pos, quat, q, tip_err = self.robot.solve(target, self.q_cmd, wrist_meas=wrist_meas)
         else:
             pos, quat, q, tip_err, _, rot = self.robot.solve_tips(target, self.q_cmd, T_palm, wrist_meas=wrist_meas,
@@ -267,16 +336,37 @@ class PointTrackPolicy(Policy):
                                                                   retarget=self.h2o)
             rot_deg = float(np.degrees(rot))
         self.q_cmd = q
-        self.debug = {"keypoints_now": kp_base[:self.k], "chunk": plan, "target": target,
+        self.debug = {"keypoints_now": kp_base[self.idx], "chunk": plan, "target": target,
                       "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
                       "tip_err_mm": 1e3 * tip_err, "infer_ms": infer_ms, "n_obj_valid": n_valid,
                       "pregrasp": float(pregrasp), "attached": float(self.attached is not None)}
         self.note = phase
+        if self.grasp:
+            self.debug.update(grasp_p=self.grasp_p, grasp_on=float(self.g_closing), grip=self.grip)
+            self.note = f"{phase}, hand {self._grasp_state()}"
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3), "obj_tracked": n_valid, "infer_ms": infer_ms,
                 "chunk_spread_mm": spread * 1e3, "palm_rot_deg": rot_deg, "pregrasp": float(pregrasp),
                 "attached": float(self.attached is not None),
-                "target_move_mm": float(np.linalg.norm(target[:5] - kp_base[:5], axis=1).max() * 1e3)}
+                "target_move_mm": float(np.linalg.norm(target[:5] - kp_base[self.idx][:5], axis=1).max() * 1e3)}
+        if self.grasp:
+            info.update({"grasp_p": self.grasp_p, "grasp_on": float(self.g_closing), "grip": self.grip})
         return Action(hand_q=q, arm_pos=pos, arm_quat=quat, info=info)
+
+    def _grasp_update(self, p):
+        """The grasp flag's probability at this tick -> hysteresis (close_above / open_below) -> grip ramp (0 open .. 1 closed)."""
+        self.grasp_p = p
+        if p >= self.g_on:
+            self.g_closing = True
+        elif p <= self.g_off:
+            self.g_closing = False
+        rate = self.dt / self.g_close_s if self.g_closing else -self.dt / self.g_open_s
+        g = self.grip + rate
+        self.grip = 1.0 if g > 1.0 - 1e-9 else 0.0 if g < 1e-9 else float(g)   # exact ends (0.1 * 10 != 1.0)
+
+    def _grasp_state(self):
+        if self.g_closing:
+            return "closed" if self.grip >= 1.0 else "closing"
+        return "open" if self.grip <= 0.0 else "opening"
 
     def home_action(self, obs, home_pos, home_quat, hand_q):
         """policy_node's `home`. 8 keypoints: through the same path as act() (a chunk of t_out identical home
@@ -288,7 +378,7 @@ class PointTrackPolicy(Policy):
             self.q_cmd = np.asarray(hand_q, dtype=np.float64).copy()
             return Action(hand_q=self.q_cmd, arm_pos=np.asarray(home_pos, np.float64),
                           arm_quat=np.asarray(home_quat, np.float64), info={"ik_err_mm": 0.0})
-        kp_home = self.robot.keypoints(home_pos, home_quat, hand_q, human=self.human_scale)[:self.k]   # base frame
+        kp_home = self.robot.keypoints(home_pos, home_quat, hand_q, human=self.human_scale)[self.idx]   # base frame
         chunk = np.repeat(kp_home[None], self.t_out, axis=0)
         self.ensembler.add(obs.t, chunk, self.dt)
         target = self.ensembler.query(obs.t + self.lookahead)

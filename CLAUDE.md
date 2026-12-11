@@ -84,7 +84,9 @@ nodes). No linter, formatter or tests are configured.
   parameters, is defined once in `deploy/components.py` (ROS-free; `camera_names(conf)` = `cameras.use`, else all
   of `contract.CAMERAS`), used by the launch file and the server.
 - All topic names come from `kinematics.contract`; all rates, limits, workspace, calibration files and paths from
-  `config/station.yaml` (`deploy/config.py`; override the whole file with `IMITATE_DEPLOY_CONFIG=/path.yaml`).
+  `config/station.yaml` (`deploy/config.py`; override the whole file with `IMITATE_DEPLOY_CONFIG=/path.yaml`, relative
+  paths also against `packages/deploy/`). A config file may begin `extends: station.yaml` and hold only the keys that
+  differ (nested mappings merged key by key, lists/values replaced): e.g. `config/station_palm_grasp.yaml`.
   Don't hardcode either in nodes.
 - Topics carry radians; `hand.py` tables are degrees with `*_RAD` arrays derived from them. Joint order is
   `hand.JOINT_NAMES` (17 joints, same as orca_core's `joint_ids`).
@@ -133,7 +135,25 @@ nodes). No linter, formatter or tests are configured.
   directly. GUI overlay "Policy plan" (camera card) draws `/policy/debug` `chunk`/`target`. `ChunkPlayer` matches
   `palm_track.py` on `origin/retarget/human-to-orca` (5/5/3: same anchoring and cross-fade weights; that one also
   has wait-until-reached without cross-fade and `slowdown`). Open: the parity test against the training repo's
-  `metrics.load_predictor` (not on this machine), grasp/carry/release untested.
+  `metrics.load_predictor` for these fingertip checkpoints (done for the palm + grasp and object-ID models, see below), grasp/carry/release untested.
+- **Palm + grasp policies** (2026-12-11; `IMITATE_DEPLOY_CONFIG=config/station_palm_grasp.yaml`): AINA trained in the
+  imitate-il repo with `IL_HANDS=palm IL_GRASP=1` (`checkpoints/lab_hold_palm_grasp_aina_best.pt`, run
+  `lab_hold_palm_grasp`, rubiks-lab-hold). Inputs: the 3 palm keypoints (wrist, index/pinky knuckle; indices 5-7,
+  human-sized) + the 500 ordered object slots; outputs (30, 3, 3) palm points and (30,) grasp probabilities. The grasp
+  flag is the dataset's `observation.grasp` with `grasp_source: hand` = 1 from the closing onset to the last frame
+  before the opening (demos: on for ~2.1 s, palm centroid ~8.3 cm from the cube centre at onset).
+  `policy.model.keypoints: palm` (also `tips` / `all8` / 5 / 8; `kinematics.hand_points.keypoint_indices`), `grasp:
+  true`; `object_ids: [200, 300]` loads `IL_OBJ_ID` models. `PolicyCore` checks the checkpoint's recorded `hand_idx` /
+  `grasp` / `obj_id` against station.yaml; `predict(..., with_grasp=True)`. In `PointTrackPolicy` the flag goes
+  through a second ChunkPlayer/TemporalEnsembler with the points' timing (no anchoring; `policy.grasp.lead_steps`
+  reads ahead), a hysteresis (`close_above` 0.6 / `open_below` 0.4; not `on`/`off`: YAML booleans) drives a grip ramp
+  (`close_s` / `open_s`) between the `open` and `closed` postures (defaults: the sim's OPEN and "fist", 823f0e0,
+  untested on the ORCA); `RobotHand.solve_palm` puts the palm on the predicted triangle (measured palm fed back holds
+  the flange exactly). `carry.trigger: grasp` = fully closed starts the carry phase. Metrics `grasp_p`, `grasp_on`,
+  `grip`; the phase message adds `hand open|closing|closed|opening`; the "Policy plan" overlay draws palm plans.
+  Checked on the training machine (2026-12-11): deploy `PolicyCore` = imitate-il `metrics.load_predictor` (points
+  0.000 mm, grasp probabilities < 3e-7; also an `IL_OBJ_ID` model), a kinematic closed loop (objects held still)
+  closes at 9-10 cm palm-cube, then lifts. Not run: `gui_check.py`, the real robot.
 - **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
   that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
   config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;

@@ -3,7 +3,7 @@
 Keypoints are the hand points of the training data, in its order (dataset HAND_JOINTS = Aria landmarks
 0-4, 5, 8, 17): 5 fingertips (thumb..pinky), wrist, index knuckle, pinky knuckle. On the ORCA: fingertip = the
 URDF `<finger>_fingertip` point, wrist = the palm origin (the wrist joint), knuckle = the finger's MCP joint.
-A 5-keypoint policy uses the first five.
+A 5-keypoint policy uses the first five, a palm policy the last three (keypoint_indices / KEYPOINT_SETS).
 
 Keypoint targets -> commands (RobotHand.solve, ported from the simulation branch's PalmTriangleHand): the arm, the
 ORCA forearm and the palm move as one rigid body whose control frame is the palm triangle (centroid of the wrist and
@@ -28,6 +28,26 @@ from .urdf import load_joints, rpy_matrix
 KEYPOINT_NAMES = ("thumb_tip", "index_tip", "middle_tip", "ring_tip", "pinky_tip", "wrist", "index_knuckle",
                   "pinky_knuckle")
 WRIST, INDEX_KNUCKLE, PINKY_KNUCKLE = 5, 6, 7
+TIPS, PALM = (0, 1, 2, 3, 4), (WRIST, INDEX_KNUCKLE, PINKY_KNUCKLE)
+# the hand subsets a policy can be trained on (imitate-il aina_fit.py IL_HANDS / metrics.HAND_SETS)
+KEYPOINT_SETS = {"all8": tuple(range(8)), "tips": TIPS, "palm": PALM}
+
+
+def keypoint_indices(spec):
+    """station.yaml policy.model.keypoints -> indices into the 8 keypoints: 8 / 5 (the first k, as before),
+    "all8" / "tips" / "palm" (KEYPOINT_SETS) or an explicit list."""
+    if isinstance(spec, str):
+        if spec not in KEYPOINT_SETS:
+            raise ValueError(f"policy.model.keypoints {spec!r}: {', '.join(KEYPOINT_SETS)}, 5, 8 or a list of indices")
+        return KEYPOINT_SETS[spec]
+    if isinstance(spec, (int, np.integer)):
+        if spec not in (5, 8):
+            raise ValueError(f"policy.model.keypoints {spec}: 5 (fingertips) or 8, or a name ({', '.join(KEYPOINT_SETS)})")
+        return tuple(range(int(spec)))
+    idx = tuple(int(i) for i in spec)
+    if not idx or len(set(idx)) != len(idx) or min(idx) < 0 or max(idx) > 7:
+        raise ValueError(f"policy.model.keypoints {list(spec)}: distinct indices 0..7")
+    return idx
 # the knuckle (MCP) along OrcaHand.finger_points (thumb: cmc, abd, mcp, dip, tip; others: abd, mcp, pip, tip)
 _KNUCKLE = {"thumb": 2, "index": 1, "middle": 1, "ring": 1, "pinky": 1}
 _WRIST_I = hand.JOINT_NAMES.index("wrist")
@@ -237,6 +257,27 @@ class RobotHand:
         res = self.ik.solve(pts_palm[:5], q_start=q_prev, wrist_q=self.wrist_q)
         T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
         return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), res.q, res.error
+
+    def solve_palm(self, targets, q_hand, wrist_meas=None, human=True):
+        """Palm-only targets (3, 3) = wrist, index knuckle, pinky knuckle in the base frame (a palm + grasp policy)
+        -> (flange_pos, flange_quat, hand_q (17,), T_base_palm). The palm pose is the target triangle against the
+        hand's own triangle at q_hand (human: the HandScaler-sized one, as RobotHand.keypoints(human=True) measures
+        it, so feeding back the measured palm keypoints holds the flange exactly); the flange as in solve(). The
+        fingers are not solved: hand_q = q_hand (e.g. the grasp posture) with the wrist at the fixed wrist_q."""
+        targets = np.asarray(targets, dtype=np.float64)
+        if targets.shape != (3, 3):
+            raise ValueError(f"solve_palm: targets (3, 3) wrist + knuckles, got {targets.shape}")
+        q = np.asarray(q_hand, dtype=np.float64).copy()
+        q[_WRIST_I] = self.wrist_q
+        own = orca_keypoints(q, self.model)
+        if human:
+            own = self.scaler.orca_to_human(own)
+        full = np.zeros((8, 3))
+        full[list(PALM)] = targets
+        T_base_palm = self.triangle_pose(full) @ np.linalg.inv(self.triangle_pose(own)) @ self.palm_offset
+        wrist_geom = self.wrist_q if wrist_meas is None or not np.isfinite(wrist_meas) else float(wrist_meas)
+        T_base_flange = T_base_palm @ np.linalg.inv(self.flange_to_palm(wrist_geom))
+        return T_base_flange[:3, 3].copy(), matrix_to_quat(T_base_flange[:3, :3]), q, T_base_palm
 
     def solve_tips(self, targets, q_prev, T_base_palm, wrist_meas=None, iters=2, max_rot_rad=None, retarget=None):
         """Fingertip-only targets (>= 5, 3; rows 5+ ignored), base frame -> the palm pose AND the finger joints

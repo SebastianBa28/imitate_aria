@@ -243,12 +243,19 @@ def robot_keypoints(cam, data):
 
 _TIP_COLORS = np.array([(255, 80, 80, 255), (255, 200, 0, 255), (80, 220, 80, 255), (0, 200, 255, 255),
                         (200, 120, 255, 255)], np.uint8)       # thumb, index, middle, ring, pinky
+_PALM_COLORS = np.array([(255, 255, 255, 255), (255, 150, 60, 255), (60, 160, 255, 255)], np.uint8)  # wrist, knuckles
+
+
+def _plan_colors(k):
+    """Colours for a plan of k keypoints: the fingertips (first 5 of 5 / 8), or the 3 palm points (palm policies)."""
+    return _PALM_COLORS if k == 3 else _TIP_COLORS if k >= 5 else None
 
 
 @overlay("Policy plan")
 def policy_plan(cam, data):
     """Preview / Running: each fingertip's predicted path over the current plan (the policy's `chunk`, fading
-    towards its end), this tick's targets (x) and the measured fingertips (o)."""
+    towards its end), this tick's targets (x) and the measured fingertips (o). Palm + grasp policies: the wrist and
+    knuckles instead."""
     d = data.get("policy_debug")
     if not d or data.get("policy_status") not in ("preview", "running"):
         return []
@@ -256,19 +263,19 @@ def policy_plan(cam, data):
     chunk = d.get("chunk")
     if chunk is not None:
         C = np.asarray(chunk, np.float64)
-        if C.ndim == 3 and C.shape[1] >= 5:
-            for f in range(5):
+        colors = _plan_colors(C.shape[1]) if C.ndim == 3 else None
+        if colors is not None:
+            for f in range(len(colors)):
                 uv = project_base(cam, C[:, f])
-                col = tuple(int(c) for c in _TIP_COLORS[f][:3])
+                col = tuple(int(c) for c in colors[f][:3])
                 out.append(Polyline(uv, col + (200,), 2.0))
                 alpha = np.linspace(255, 60, len(uv)).astype(np.uint8)
-                cols = np.repeat(_TIP_COLORS[f][None], len(uv), 0)
+                cols = np.repeat(colors[f][None], len(uv), 0)
                 cols[:, 3] = alpha
                 out.append(Points(uv, cols, 4))
-    tgt = d.get("target")
-    if tgt is not None:
-        out.append(Points(project_base(cam, np.asarray(tgt, np.float64)[:5]), _TIP_COLORS, 12, "x"))
-    now = d.get("keypoints_now")
-    if now is not None:
-        out.append(Points(project_base(cam, np.asarray(now, np.float64)[:5]), _TIP_COLORS, 8, "o"))
+    for key, size, shape in (("target", 12, "x"), ("keypoints_now", 8, "o")):
+        P = d.get(key)
+        colors = None if P is None else _plan_colors(len(P))
+        if colors is not None:
+            out.append(Points(project_base(cam, np.asarray(P, np.float64)[:len(colors)]), colors, size, shape))
     return out
