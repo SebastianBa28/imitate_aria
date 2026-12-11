@@ -1,0 +1,65 @@
+{
+ "test": "touch",
+ "touch_pitch_deg": -15,
+ "touch_tip_gap_cm": 2.6,
+ "touch_pad_below_site_mm": 2.1,
+ "touch_spots": [
+  {
+   "trial": 0,
+   "spot": [
+    0.38,
+    -0.12
+   ],
+   "table_z": -0.01914376259801243,
+   "margin_deg": 46.5
+  },
+  {
+   "trial": 1,
+   "spot": [
+    0.38,
+    0.1
+   ],
+   "table_z": -0.01745894479161504,
+   "margin_deg": 42.6
+  },
+  {
+   "trial": 2,
+   "spot": [
+    0.46,
+    -0.02
+   ],
+   "table_z": -0.017861811031061263,
+   "margin_deg": 59.5
+  },
+  {
+   "trial": 3,
+   "spot": [
+    0.54,
+    -0.14
+   ],
+   "table_z": -0.018264677270507484,
+   "margin_deg": 55.5
+  },
+  {
+   "trial": 4,
+   "spot": [
+    0.54,
+    0.1
+   ],
+   "table_z": -0.016426694208983062,
+   "margin_deg": 56.9
+  },
+  {
+   "trial": 5,
+   "spot": [
+    0.46,
+    0.2
+   ],
+   "table_z": -0.016176993224663875,
+   "margin_deg": 63.5
+  }
+ ],
+ "sim_check": "joint margin >= 30.6 deg, table clearance >= 3.9 cm (outside touches), tracking <= 33 mm, contact force <= 10.4 N",
+ "duration_s": 187.0,
+ "captures": 6
+}

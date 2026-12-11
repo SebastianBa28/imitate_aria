@@ -1,0 +1,246 @@
+hand:
+  config: config/orca/config.yaml
+  state_hz: 100
+arm:
+  workspace:
+    x:
+    - 0.07
+    - 0.75
+    y:
+    - -0.4
+    - 0.4
+    z:
+    - 0.05
+    - 0.6
+  home:
+  - 0.3059
+  - -0.0295
+  - 0.3102
+  - 0.8587
+  - -0.0068
+  - -0.5125
+  - -0.0016
+  stale_s: 0.2
+  T_flange_mount:
+  - -0.09812
+  - 0.0
+  - 0.08196
+  - 90.0
+  - 0.0
+  - 90.0
+  parts:
+  - name: bracket
+    mesh: assets/robot/bracket.stl
+    mesh_scale: 0.001
+    parent: flange
+    T:
+    - -0.03982
+    - 0.0
+    - 0.0902
+    - -90.0
+    - 0.0
+    - -90.0
+  - name: adapter
+    mesh: assets/robot/adapter.stl
+    mesh_scale: 0.001
+    parent: mount
+    T:
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+    - 0.0
+cameras:
+  cam_world_calib: config/cam_world_calib.json
+  world_base_calib: config/world_base_calib.json
+  mxid:
+    oak: 1844301041F9AC0F00
+    oak_1: 19443010914B9A2E00
+  use:
+  - oak
+  - oak_1
+  label:
+    oak: Back
+    oak_1: Side
+  lens: {}
+  width: 960
+  height: 720
+  fps: 30
+  ir_projector_ma: 800
+vision:
+  enabled: false
+  backend: foundationpose
+  device: cuda
+  cameras:
+  - oak
+  - oak_1
+  prompts:
+  - rubiks cube
+  - cardboard box
+  n_points:
+  - 200
+  - 300
+  segment:
+    dino_model: IDEA-Research/grounding-dino-base
+    sam_backend: transformers
+    sam_model: facebook/sam2.1-hiera-large
+    box_thr: 0.5
+    box_max_area: 0.5
+  fp:
+    objects:
+    - cube
+    - tray
+    mesh_dir: config/meshes
+    reg_iter: 5
+    track_iter: 2
+    max_fps: 30
+    fit_tol_m: 0.015
+    fit_min: 0.5
+    agree_mm: 15.0
+    agree_deg: 10.0
+    drop_weak: false
+  tracker:
+    hub_dir: ~/.cache/torch/hub/facebookresearch_co-tracker_main
+    fps: 10
+    max_lag_s: 0.6
+    max_side: 512
+    amp: bf16
+    speculative_every: 0
+  queries:
+    cross_camera: true
+    depth_tol_m: 0.008
+    depth_tol_rel: 0.01
+    mask_dilate_px: 3
+  fusion:
+    gate_m: 0.02
+    max_dt_s: 0.1
+  lift_radius_px: 4
+  z_range_m:
+  - 0.15
+  - 1.5
+  depth_correction: true
+  stale_s: 2.0
+  lost_s: 2.0
+policy:
+  hz: 10
+  plugin: s2r_policy:PlanPlayer
+  checkpoint: null
+  uses_arm: true
+  stale_s: 0.2
+  model:
+    module: deploy.policies.models.aina:AinaPolicy
+    keypoints: 5
+    grasp: false
+    object_ids: null
+    t_in: 10
+    t_out: 30
+    n_obj_points: 500
+    object_slots: ordered
+    stats: null
+    frame: robot
+    seed: 0
+    kwargs: {}
+    allow_random_weights: false
+  min_valid:
+  - 200
+  - 300
+  hand_scale:
+    file: config/retarget/hand_scale.json
+  retarget:
+    wrist_deg: -37.0
+    ik_posture_weight: 0.0
+    tips_max_rot_deg: 5.0
+    tips_iters: 2
+    fingers: human
+    human_rom: true
+    thumb_prior: config/retarget/thumb_prior.json
+    thumb_curl: true
+    weights:
+      thumb_prior: 0.001
+  chunk:
+    mode: ensemble
+    execute: 5
+    anchor: 5
+    cross: 3
+    window_s: 0.5
+    k: 0.5
+    lookahead_s: 0.8
+    replan_every: 1
+    ramp_s: 0.0
+  safety:
+    tip_floor_z: -0.005
+  grasp:
+    close_above: 0.6
+    open_below: 0.4
+    lead_steps: 0
+    close_s: 1.0
+    open_s: 1.0
+    open:
+      thumb_cmc: 0
+      thumb_abd: 30
+      thumb_mcp: 0
+      thumb_dip: 0
+      index_abd: 0
+      index_mcp: 0
+      index_pip: 0
+      middle_abd: 0
+      middle_mcp: 0
+      middle_pip: 0
+      ring_abd: 0
+      ring_mcp: 0
+      ring_pip: 0
+      pinky_abd: 0
+      pinky_mcp: 0
+      pinky_pip: 0
+    closed:
+      thumb_cmc: 0
+      thumb_abd: 30
+      thumb_mcp: 70
+      thumb_dip: 70
+      index_abd: 0
+      index_mcp: 90
+      index_pip: 90
+      middle_abd: 0
+      middle_mcp: 90
+      middle_pip: 90
+      ring_abd: 0
+      ring_mcp: 90
+      ring_pip: 90
+      pinky_abd: 0
+      pinky_mcp: 90
+      pinky_pip: 90
+  carry:
+    trigger: pregrasp
+    attach: false
+    pregrasp_centre_m: 0.04
+    pregrasp_surface_m: 0.015
+    pregrasp_ticks: 2
+    release_open_ratio: 1.3
+    cube_index: 0
+    tray_index: 1
+  s2r:
+    plan: /home/imitate/imitate_aria_rec/packages/sim/sim2real/plans/grid.npz
+    test: grid
+station:
+  gui_hz: 30
+  host: 127.0.0.1
+  port: 8000
+  stream_hz: 30
+  camera_hz: 15
+  jpeg_quality: 70
+  history_s: 60
+  expected_hz:
+    /right/hand/joint_states: 100
+    /right/arm/end_effector_pose: 30
+    /paco/joint_states: 30
+    /oak/color/image_raw: 30
+    /oak/depth/image_raw: 30
+    /oak_1/color/image_raw: 30
+    /oak_1/depth/image_raw: 30
+    /policy/metrics: 10
+bag:
+  enabled: false
+  dir: ~/bags
+  storage: mcap
+  exclude_regex: /oak.*/image_raw

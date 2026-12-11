@@ -1,5 +1,9 @@
 # CLAUDE.md
 
+> **Branch `sim2real`: the current task is the sim-to-real gap measurement. Start with
+> `packages/sim/sim2real/HANDOVER.md`.** Parts of this file are older than the station (see `git show
+> origin/control-fp:CLAUDE.md` for the station as it is now).
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## What this is

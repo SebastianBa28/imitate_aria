@@ -79,6 +79,16 @@ def _pose(T):
     return T[:3, 3].copy(), q
 
 
+def _rot_z_to(n):
+    """Rotation taking +z to the unit vector n (smallest angle)."""
+    n = np.asarray(n, float) / np.linalg.norm(n)
+    v, c = np.cross([0.0, 0.0, 1.0], n), n[2]
+    if np.linalg.norm(v) < 1e-12:
+        return np.eye(3)
+    K = np.array([[0, -v[2], v[1]], [v[2], 0, -v[0]], [-v[1], v[0], 0]])
+    return np.eye(3) + K + K @ K / (1 + c)
+
+
 def _tree(joints):
     """children[link] = joints whose parent is link (URDF order)."""
     children = {}
@@ -107,9 +117,20 @@ def _add_chain(spec, body, link, children, visuals, masses, default_mass, prefix
 
 
 def load_calibration(conf):
+    """{"T_base_world", "cameras": {name: {T_world_cam, K, size, ...}}, "board"?}: from cameras.calibration (one
+    calib.json, the older layout) or the station's two files cameras.cam_world_calib + cameras.world_base_calib
+    (control-fp, Dec 2026)."""
     from deploy import config as cfg
 
-    path = (conf.get("cameras") or {}).get("calibration")
+    cc = conf.get("cameras") or {}
+    if cc.get("cam_world_calib") and cc.get("world_base_calib"):
+        cw, wb = (cfg.resolve(cc[k]) for k in ("cam_world_calib", "world_base_calib"))
+        if not (cw.exists() and wb.exists()):
+            raise FileNotFoundError(f"camera calibration missing: {cw} / {wb}")
+        cam_world = json.loads(cw.read_text())
+        return {"T_base_world": json.loads(wb.read_text())["T_base_world"], "cameras": cam_world["cameras"],
+                "board": cam_world.get("board")}
+    path = cc.get("calibration")
     if not path:
         return None
     path = cfg.resolve(path)
@@ -117,9 +138,12 @@ def load_calibration(conf):
 
 
 def table_height(calib, board_z_m):
-    """Table top z in the robot base frame: the calibration board's plane, board_z_m below its surface."""
+    """Table top z in the robot base frame: the calibration board's plane, board_z_m below its surface (the
+    calibration's own board.z_mm when it records one)."""
     if calib is None:
         return 0.0
+    if (calib.get("board") or {}).get("z_mm") is not None:
+        board_z_m = calib["board"]["z_mm"] * 1e-3
     T = np.asarray(calib["T_base_world"])
     return float((T @ [0.3, 0.1, -board_z_m, 1.0])[2])
 
@@ -164,8 +188,21 @@ def build(conf, sim_conf=None):
         z_table = float(sc["table"]["z"])
     tx, ty = sc["table"]["size"]
     cx, cy = sc["table"]["center"]
+    tquat = [1.0, 0.0, 0.0, 0.0]
+    tpos = [cx, cy, z_table - 0.02]
+    if sc["table"].get("tilt_from_calibration") and calib is not None and sc["table"].get("z") is None:
+        # the calibrated board plane itself (it is tilted ~0.6 deg in the robot frame on Dec 11: ~3 mm over the
+        # reach): the box's top face lies in that plane, its centre under (cx, cy)
+        T = np.asarray(calib["T_base_world"])
+        bz = (calib.get("board") or {}).get("z_mm", sc["table"]["board_z_m"] * 1e3) * 1e-3
+        n = T[:3, 2] * np.sign(T[2, 2])
+        p0 = (T @ [0.0, 0.0, -bz, 1.0])[:3]
+        z_c = p0[2] - (n[0] * (cx - p0[0]) + n[1] * (cy - p0[1])) / n[2]      # plane height over (cx, cy)
+        tpos = list(np.array([cx, cy, z_c]) - 0.02 * n)
+        tquat = list(_pose(np.block([[_rot_z_to(n), np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]))[1])
+        z_table = float(z_c)
     wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[tx / 2, ty / 2, 0.02],
-                pos=[cx, cy, z_table - 0.02], material="table", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
+                pos=tpos, quat=tquat, material="table", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
     wb.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, z_table - 0.75],
                 material="floor", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
     wb.add_geom(name="pedestal", type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.12, 0.12, 0.375],
@@ -287,7 +324,8 @@ def build(conf, sim_conf=None):
         body = wb.add_body(name=f"obj_{k}", pos=[*oc["xy"], z_table + half[2] + 1e-4],
                            quat=[np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)])
         body.add_freejoint(name=f"obj_{k}_free")
-        geom = dict(contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF, friction=[1.0, 0.02, 0.001], condim=4)
+        geom = dict(contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF, friction=oc.get("friction", [1.0, 0.02, 0.001]),
+                    condim=int(oc.get("condim", 4)))
         if oc["shape"] == "cube":
             body.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=half, mass=oc["mass"], rgba=[0.85, 0.2, 0.15, 1],
                           **geom)

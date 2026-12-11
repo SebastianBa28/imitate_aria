@@ -17,7 +17,7 @@ NUM_JOINTS = len(JOINT_NAMES)
 
 # joint_roms from the orca_core config, degrees
 ROM_DEG = {
-    "wrist": (-65, 35),
+    "wrist": (-56.5, 37.0),            # the station hand's true stops (2026-12-09, = control-fp kinematics/hand.py)
     "thumb_cmc": (-45, 33), "thumb_abd": (-18, 55), "thumb_mcp": (-25, 100), "thumb_dip": (-15, 107),
     "index_abd": (-25, 30), "index_mcp": (-25, 100), "index_pip": (-15, 107),
     "middle_abd": (-27, 27), "middle_mcp": (-25, 100), "middle_pip": (-15, 107),
@@ -26,7 +26,7 @@ ROM_DEG = {
 }
 
 NEUTRAL_DEG = {
-    "wrist": -20,
+    "wrist": -37.0,                    # the station's fixed wrist (policy.retarget.wrist_deg, 2026-12-10)
     "thumb_cmc": 0, "thumb_abd": 50, "thumb_mcp": 33, "thumb_dip": 18,
     "index_abd": -14, "index_mcp": 2, "index_pip": 6,
     "middle_abd": -4, "middle_mcp": 2, "middle_pip": 4,

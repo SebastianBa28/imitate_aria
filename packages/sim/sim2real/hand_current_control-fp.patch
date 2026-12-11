@@ -1,0 +1,81 @@
+diff --git a/packages/deploy/deploy/hw/orca.py b/packages/deploy/deploy/hw/orca.py
+index 1bc26a5..8abf17f 100644
+--- a/packages/deploy/deploy/hw/orca.py
++++ b/packages/deploy/deploy/hw/orca.py
+@@ -46,7 +46,10 @@ class OrcaHandV2:
+         self._hand.set_joint_positions(np.asarray(joint_pos_deg, dtype=np.float64))
+ 
+     def read_joint_state(self):
+-        """One bus read -> (positions [deg], velocities [deg/s]) in joint_ids order. Unknown = NaN."""
++        """One bus read -> (positions [deg], velocities [deg/s], currents [mA]) in joint_ids order. Unknown = NaN.
++
++        The current comes from the same sync read as the position (no extra bus traffic). It is the motor's present
++        current with the velocity's sign convention: positive = driving towards a larger joint angle."""
+         state = self._hand.get_motor_state()
+         joint_pos = self._hand._motor_to_joint_pos(state.position)
+         pos = np.array([np.nan if joint_pos[j] is None else joint_pos[j] for j in self.joint_ids])
+@@ -54,7 +57,8 @@ class OrcaHandV2:
+         motor_ids = self._hand.config.motor_ids
+         motor_ratios = np.array([ratios[motor_ids[i]] or np.nan for i in self._joint_order])
+         vel = self._joint_signs * np.asarray(state.velocity)[self._joint_order] / motor_ratios
+-        return pos, vel
++        cur = self._joint_signs * np.sign(motor_ratios) * np.asarray(state.current, dtype=np.float64)[self._joint_order]
++        return pos, vel, cur
+ 
+     def enable_torque(self):
+         self._hand.enable_torque()
+diff --git a/packages/deploy/deploy/nodes/hand_node.py b/packages/deploy/deploy/nodes/hand_node.py
+index 003fb7e..81ff8d1 100644
+--- a/packages/deploy/deploy/nodes/hand_node.py
++++ b/packages/deploy/deploy/nodes/hand_node.py
+@@ -1,7 +1,7 @@
+ """ORCA v2 hand driver node.
+ 
+ Subscribes HAND_COMMAND (JointState, rad, any subset of joints by name), publishes HAND_STATE
+-(JointState, rad, all 17 joints) at hand.state_hz. Services: HAND_ESTOP (true = release torque and
++(JointState, rad, all 17 joints; effort = motor current in mA, + = towards a larger joint angle) at hand.state_hz. Services: HAND_ESTOP (true = release torque and
+ disconnect; restart the node afterwards) and HAND_TORQUE.
+ 
+ Every command is clamped to the ranges of motion, then sent to the motors as is (no step limit). Unlike rwr_system, a hand without calibration.yaml does not calibrate on its own:
+@@ -55,7 +55,7 @@ class HandNode(Node):
+         calibrate = self.declare_parameter("calibrate", False).value
+         self.backend = OrcaBackend(cfg.resolve(self.hc["config"]), calibrate)
+ 
+-        q0, _ = self.backend.read()
++        q0, _, _ = self.backend.read()
+         q0 = np.deg2rad(q0)
+         self.last_cmd = np.where(np.isnan(q0), hand.NEUTRAL_RAD, q0)
+ 
+@@ -76,9 +76,9 @@ class HandNode(Node):
+         self.backend.command(np.rad2deg(q))
+ 
+     def publish_state(self):
+-        pos, vel = self.backend.read()
++        pos, vel, cur = self.backend.read()
+         self.state_pub.publish(joint_state_msg(self.get_clock().now().to_msg(), hand.JOINT_NAMES,
+-                                               np.deg2rad(pos), np.deg2rad(vel)))
++                                               np.deg2rad(pos), np.deg2rad(vel), effort=cur))
+ 
+     def on_estop(self, request, response):
+         if not request.data:
+diff --git a/packages/deploy/deploy/ros_util.py b/packages/deploy/deploy/ros_util.py
+index abab043..80cdf17 100644
+--- a/packages/deploy/deploy/ros_util.py
++++ b/packages/deploy/deploy/ros_util.py
+@@ -16,13 +16,15 @@ def stamp_to_sec(stamp):
+     return stamp.sec + stamp.nanosec * 1e-9
+ 
+ 
+-def joint_state_msg(stamp, names, position, velocity=None):
++def joint_state_msg(stamp, names, position, velocity=None, effort=None):
+     msg = JointState()
+     msg.header.stamp = stamp
+     msg.name = list(names)
+     msg.position = [float(x) for x in position]
+     if velocity is not None:
+         msg.velocity = [float(x) for x in velocity]
++    if effort is not None:
++        msg.effort = [float(x) for x in effort]
+     return msg
+ 
+ 

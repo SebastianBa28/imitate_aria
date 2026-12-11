@@ -1,0 +1,6 @@
+{
+ "test": "hand",
+ "sim_check": "joint margin >= 30.5 deg, table clearance >= 5.9 cm (outside touches), tracking <= 5 mm, contact force <= 0.0 N",
+ "duration_s": 421.0,
+ "captures": 38
+}

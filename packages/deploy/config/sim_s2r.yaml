@@ -1,0 +1,26 @@
+# The sim-to-real tests (packages/sim/sim2real): sim-only settings merged on top of the station snapshot
+# config/s2r/station.yaml (sync_station.py copies it from the station checkout with its calibration). Everything the
+# robot does is the station's; this file only says how the sim stands in for the hardware.
+#   IMITATE_DEPLOY_CONFIG=config/s2r/station.yaml IMITATE_DEPLOY_OVERRIDES=config/sim_s2r.yaml
+cameras:
+  # the snapshot's own files (the station's paths are relative to its checkout)
+  cam_world_calib: config/s2r/cam_world_calib.json     # cams_dec11
+  world_base_calib: config/s2r/world_base_calib.json   # handeye_dec11_1
+arm:
+  parts:                            # the station's parts; the bracket as the 40k-triangle copy (MuJoCo <= 200k faces)
+    - {name: bracket, mesh: ../sim/sim/assets/meshes/mount/bracket_40k.stl, mesh_scale: 0.001, parent: flange,
+       T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]}
+    - {name: adapter, mesh: assets/robot/adapter.stl, mesh_scale: 0.001, parent: mount,
+       T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+vision:
+  n_points: [200, 300]              # FoundationPose's mesh slots: cube 200 + tray 300
+sim:
+  reflexes: false
+  sticky_grasp: {enabled: false}    # physical grasping only
+  # table top = the Dec 11 calibration's board plane (board 7 mm thick), tilted as calibrated (0.57 deg):
+  # z -0.0165 at the board origin, -0.018 at the table centre (x 0.575)
+  table: {tilt_from_calibration: true}
+  objects:                          # the FoundationPose meshes (config/meshes on control-fp): cube 57.5 mm,
+    # tray 295 x 195 x 75 mm, 4 mm walls. Masses are estimates (no scale): a 57 mm speed cube 80-100 g, the tray ~250 g
+    - {shape: cube, half: [0.02875, 0.02875, 0.02875], mass: 0.09, xy: [0.45, -0.10], yaw: 0}
+    - {shape: tray, half: [0.1475, 0.0975, 0.0375], wall: 0.004, mass: 0.25, xy: [0.45, 0.22], yaw: 0}
