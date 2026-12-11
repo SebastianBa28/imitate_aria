@@ -65,6 +65,8 @@ class PolicyCore:
         if self.mean is not None:
             h, o = (h - self.mean) / self.std, (o - self.mean) / self.std
         y = self.forward(h, o)
+        g = getattr(self.model, "last_grasp", None)               # models with a grasp head (aina IL_GRASP)
+        self.last_grasp = None if g is None else g[0].cpu().numpy().astype(np.float64)
         if self.mean is not None:
             y = y * self.std + self.mean
         return y[0].cpu().numpy().astype(np.float64)

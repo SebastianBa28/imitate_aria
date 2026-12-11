@@ -67,6 +67,12 @@ def main():
                     help="hand start: palm position (m) and rotation from its home orientation (deg, base x/y/z)")
     ap.add_argument("--start-shift", nargs=3, type=float, default=[0.0, 0.0, 0.0], metavar=("DX", "DY", "DZ"),
                     help="hand start: the home palm moved by this (m, same orientation)")
+    ap.add_argument("--replay-demo", type=int, metavar="EP",
+                    help="no model: play demo EP's recorded hand back as the policy output (sim.demo_starts must be "
+                         "exported with --trajectories); also starts as that demo did unless --start / --start-demo")
+    ap.add_argument("--replay-hands", choices=("all8", "tips", "palm"), default="all8",
+                    help="--replay-demo: all8 = palm from wrist + knuckles, fingers to the recorded tips; tips = palm "
+                         "fitted to the tips; palm = fingers closing on the recorded grasp flag")
     ap.add_argument("--start-demo", type=int, metavar="EP",
                     help="start as demo episode EP did: its hand, and its cube and tray unless --objects")
     ap.add_argument("--run", action="store_true", help="start running at once")
@@ -84,7 +90,7 @@ def main():
     import mujoco
 
     from deploy import config as cfg
-    from deploy.policies.tips_track import TipsTrackPolicy
+    from deploy.policies.tips_track import ReplayPolicy, TipsTrackPolicy
     from imitate_common import contract, hand
     from imitate_common.retarget import REST_RAD
     from imitate_common.hand_points import palm_alignment, palm_from_keypoints
@@ -119,8 +125,28 @@ def main():
     if a.arm and np.any(np.abs(q_home - m.jnt_range[arm_jnt].mean(1)) > np.diff(m.jnt_range[arm_jnt], axis=1)[:, 0] / 2):
         sys.exit("arm.home_joints_deg is outside the narrowed joint limits")
 
-    print(f"loading {conf['policy']['checkpoint']} ...", flush=True)
-    pol = TipsTrackPolicy(cfg.resolve(conf["policy"]["checkpoint"]), conf)
+    if a.replay_demo is not None:
+        if not sc.get("demo_starts"):
+            sys.exit("--replay-demo needs sim.demo_starts (a file from export_demo_starts.py --trajectories)")
+        e = next((x for x in json.loads(cfg.resolve(sc["demo_starts"]).read_text())["episodes"]
+                  if x["episode"] == a.replay_demo), None)
+        if e is None or "frames" not in e:
+            sys.exit(f"demo {a.replay_demo} not in {sc['demo_starts']}, or exported without --trajectories")
+        frames, last = [], None
+        for f in e["frames"]:                                   # untracked frames: hold the last tracked one
+            last = f if f is not None else last
+            frames.append(last if last is not None else next(x for x in e["frames"] if x is not None))
+        conf["policy"]["replay"] = {"frames": frames, "grasp": e.get("grasp"), "hands": a.replay_hands}
+        pol = ReplayPolicy(None, conf)
+        cp = np.array([c for c in e["cube_path"] if c is not None])
+        a.demo_outcome = (f"the human in demo {a.replay_demo} ({len(frames) / 10:.1f} s): cube lifted up to "
+                          f"{(cp[:, 2].max() - cp[0, 2]) * 100:.1f} cm, moved {np.linalg.norm(cp[-1, :2] - cp[0, :2]) * 100:.1f} cm")
+        print(f"replaying demo {a.replay_demo}: {len(frames)} frames, hands {a.replay_hands} (no model)", flush=True)
+        if a.start_demo is None and not a.start:
+            a.start_demo = a.replay_demo
+    else:
+        print(f"loading {conf['policy']['checkpoint']} ...", flush=True)
+        pol = TipsTrackPolicy(cfg.resolve(conf["policy"]["checkpoint"]), conf)
     pol.table_z = z_table
     if a.replan:
         pol.set_chunk(replan_every=a.replan)
@@ -266,7 +292,7 @@ def main():
 
     z0 = m.qpos0[m.jnt_qposadr[m.body_jntadr[st.obj_bodies[0]]] + 2]
     log = {k: [] for k in ("t", "target", "tips", "flange_cmd", "flange", "chunk_min_z", "cube", "in_tray",
-                           *pol_info_keys())}
+                           "margin", "arm_q", "contacts", "chunk_end", "chunk_1s", *pol_info_keys())}
     stats = {"below_ticks": 0, "plans": 0}
     trail, running, t_run, seq, last_objs = [], False, 0.0, 0, objs0
     last_start, start_dirty = list(start0), None
@@ -311,7 +337,8 @@ def main():
         pos, quat = st.flange_pose()
         tips = pol.retarget.tips_human(pol.retarget.palm_pose(pos, quat, st.hand_q()[0]), st.hand_q())
         for k, v in (("t", t_run), ("target", target), ("tips", tips), ("flange_cmd", np.r_[act.arm_pos, act.arm_quat]),
-                     ("flange", np.r_[pos, quat]), ("chunk_min_z", pol.chunk[..., 2].min())):
+                     ("flange", np.r_[pos, quat]), ("chunk_min_z", pol.chunk[..., 2].min()),
+                     ("chunk_end", pol.chunk[-1].mean(0)), ("chunk_1s", pol.chunk[min(9, len(pol.chunk) - 1)].mean(0))):
             log[k].append(v)
         for k in pol_info_keys():
             log[k].append(info[k])
@@ -337,6 +364,9 @@ def main():
         sh["status"][:] = vals
         log["cube"].append(cube)
         log["in_tray"].append(in_tray)
+        log["margin"].append(on_margin)
+        log["arm_q"].append(st.arm_q() if a.arm else np.zeros(7))
+        log["contacts"].append(";".join(sorted({f"{x}/{y}" for x, y in st.active_contacts(["cube", "tray"])})))
         return dict(zip(STATUS, vals))
 
     def report(s):
@@ -527,11 +557,14 @@ def window_main(shm_name, info):
 
 
 def pol_info_keys():
-    return ("tip_err_mm", "below_table_mm", "step_mm", "jerk_mm", "plan_min_z_mm", "replanned", "wrist_deg")
+    return ("tip_err_mm", "below_table_mm", "step_mm", "jerk_mm", "plan_min_z_mm", "replanned", "wrist_deg",
+            "palm_fit_step_deg", "palm_step_clamped", "palm_tilt_clamped", "grasp_p")
 
 
 def summary(log, a, wall):
     """The run's numbers (what tells a jittery or table-diving policy), and the log file."""
+    if getattr(a, "demo_outcome", None):
+        print(a.demo_outcome, flush=True)
     if not log["t"]:
         return
     jerk, below = np.array(log["jerk_mm"]), np.array(log["below_table_mm"])

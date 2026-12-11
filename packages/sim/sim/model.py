@@ -33,6 +33,7 @@ from imitate_common.urdf import load_joints, rpy_matrix
 
 ASSETS = Path(__file__).parent / "assets"
 MESHES = ASSETS / "meshes"
+DEPLOY_DIR = Path(__file__).resolve().parents[2] / "deploy"     # station.yaml paths (arm.parts meshes) are relative to it
 
 # rough masses (kg); the real links' inertias are unknown (the xacro's are in other units)
 PANDA_MASS = {"right_link1": 4.97, "right_link2": 0.65, "right_link3": 3.23, "right_link4": 3.59,
@@ -53,6 +54,10 @@ DEFAULTS = {
     "floating": False,
     # "real" (fitted to the robot, real_arm.py) | "impedance" (guessed gains) | None = real if fitted
     "arm_controller": None,
+    # robot link pairs that collide with their meshes' convex hulls instead of the fitted capsules: the capsules of
+    # link3 and link5 overlap when the elbow bends (to ~-95 deg) while the real links are still up to ~7 cm apart,
+    # which locked the sim's elbow (2026-12-10); the meshes still stop the links where they really touch
+    "mesh_pairs": [["right_link3", "right_link5"]],
     # x 0.15-1.0, y +-0.55: room to place the objects anywhere the arm reaches without them falling off
     "table": {"size": [0.85, 1.1], "center": [0.575, 0.0], "board_z_m": 0.005},
     "arm": {"damping": 1.0, "armature": 0.1},
@@ -196,8 +201,26 @@ def build(conf, sim_conf=None):
     orca = load_joints(ORCA_URDF)
     T_root_mount = next(j.origin for j in orca if j.child == "mount")
     plate = flange.add_body(name="adapter_plate", pos=_pose(T_flange_plate)[0], quat=_pose(T_flange_plate)[1])
-    plate.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.04, v[2] / 2], pos=[0, 0, -v[2] / 2],
-                   material="plate", contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF)
+    parts = conf["arm"].get("parts") or []
+    if not parts:                         # no mount hardware listed: a plain plate between flange and mount face
+        plate.add_geom(type=mujoco.mjtGeom.mjGEOM_CYLINDER, size=[0.04, v[2] / 2], pos=[0, 0, -v[2] / 2],
+                       material="plate", contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF)
+    # station.yaml arm.parts (the L bracket, the adapter): each mesh drawn, and colliding as its convex hull with
+    # the scene (contacts with the arm / hand it is bolted to are excluded with the rest-pose pairs below)
+    for k, part in enumerate(parts):
+        f = DEPLOY_DIR / part["mesh"]
+        mesh = f"part_{part.get('name', k)}"
+        spec.add_mesh(name=mesh, file=str(f), scale=[float(part.get("mesh_scale", 1.0))] * 3)
+        t = np.asarray(part.get("T", [0] * 6), dtype=np.float64)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = rpy_matrix(*np.deg2rad(t[3:])), t[:3]
+        body = flange if part.get("parent", "flange") == "flange" else plate
+        ppos, pquat = _pose(T)
+        body.add_geom(name=f"{mesh}_vis", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh, pos=ppos, quat=pquat,
+                      material="plate", contype=0, conaffinity=0, group=VISUAL_GROUP, mass=0.0)
+        body.add_geom(name=f"{mesh}_col", type=mujoco.mjtGeom.mjGEOM_MESH, meshname=mesh, pos=ppos, quat=pquat,
+                      contype=ROBOT_CONTYPE, conaffinity=ROBOT_CONAFF, group=COLLISION_GROUP,
+                      mass=float(part.get("mass", 0.15)), rgba=[1, 0.5, 0.2, 0.3])
     pos, quat = _pose(np.linalg.inv(T_root_mount))
     root = plate.add_body(name="hand_root", pos=pos, quat=quat)
 
@@ -291,7 +314,25 @@ def build(conf, sim_conf=None):
     wb.add_camera(name="overview", pos=[1.35, -0.85, 0.75], xyaxes=[0.53, 0.85, 0, -0.35, 0.22, 0.91])
     if not floating:
         _exclude_rest_contacts(spec)
+        _mesh_pairs(spec, sc["mesh_pairs"])
     return spec, {"z_table": z_table, "sim_conf": sc, "calib": calib}
+
+
+def _mesh_pairs(spec, pairs):
+    """For each body pair: no capsule contact (exclude) but explicit contact pairs between their visual meshes (MuJoCo
+    collides meshes as convex hulls; explicit pairs ignore contype, and an exclude does not remove them)."""
+    for b1, b2 in pairs:
+        spec.add_exclude(bodyname1=b1, bodyname2=b2)
+        meshes = []
+        for b in (b1, b2):
+            gs = [g for g in spec.body(b).geoms if g.type == mujoco.mjtGeom.mjGEOM_MESH and g.group == VISUAL_GROUP]
+            for i, g in enumerate(gs):
+                if not g.name:
+                    g.name = f"{b}_mesh{i}"
+            meshes.append(gs)
+        for g1 in meshes[0]:
+            for g2 in meshes[1]:
+                spec.add_pair(geomname1=g1.name, geomname2=g2.name, condim=4, friction=[1.0, 1.0, 0.02, 0.001, 0.001])
 
 
 def _exclude_rest_contacts(spec):

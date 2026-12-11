@@ -8,6 +8,7 @@ From the repo root:
 In the window: the robot = the sim; red ball = where the REAL flange was, green ball = the command. The terminal prints
 the distance sim <-> real. (macOS: the window needs `mjpython` instead of `python`.)"""
 import argparse
+import os
 import sys
 import time
 from pathlib import Path
@@ -53,25 +54,33 @@ ctl.reset()
 cmd = replay.cmd
 i = np.searchsorted(cmd[:, 0], run["a"] - 0.05)
 target = ctl.pose()[0]
-with mujoco.viewer.launch_passive(m, d) as v:
-    wall = time.time()
-    for n, ts in enumerate(run["t"]):
-        if not v.is_running():
-            break
-        while d.time < ts - run["a"]:
-            while i < len(cmd) and cmd[i, 0] - run["a"] <= d.time:
-                ctl.set_target(cmd[i, 1:4], cmd[i, 4:8])
-                target = cmd[i, 1:4]
-                i += 1
-            ctl.compute()
-            mujoco.mj_step(m, d)
-        v.user_scn.ngeom = 0
-        for p, color in ((run["pos"][n], (1, 0.1, 0.1, 0.8)), (target, (0.1, 0.9, 0.2, 0.6))):
-            mujoco.mjv_initGeom(v.user_scn.geoms[v.user_scn.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [0.012, 0, 0],
-                                np.asarray(p, float), np.eye(3).reshape(9), np.asarray(color, np.float32))
-            v.user_scn.ngeom += 1
-        v.sync()
-        if n % 30 == 0:
-            print(f"t {ts - run['a']:6.1f} s   sim vs real {np.linalg.norm(ctl.pose()[0] - run['pos'][n]) * 1e3:5.1f} mm",
-                  flush=True)
-        time.sleep(max(0.0, (ts - run["a"]) / a.speed - (time.time() - wall)))
+try:
+    with mujoco.viewer.launch_passive(m, d) as v:
+        wall = time.time()
+        for n, ts in enumerate(run["t"]):
+            if not v.is_running():
+                break
+            while d.time < ts - run["a"]:
+                while i < len(cmd) and cmd[i, 0] - run["a"] <= d.time:
+                    ctl.set_target(cmd[i, 1:4], cmd[i, 4:8])
+                    target = cmd[i, 1:4]
+                    i += 1
+                ctl.compute()
+                mujoco.mj_step(m, d)
+            v.user_scn.ngeom = 0
+            for p, color in ((run["pos"][n], (1, 0.1, 0.1, 0.8)), (target, (0.1, 0.9, 0.2, 0.6))):
+                mujoco.mjv_initGeom(v.user_scn.geoms[v.user_scn.ngeom], mujoco.mjtGeom.mjGEOM_SPHERE, [0.012, 0, 0],
+                                    np.asarray(p, float), np.eye(3).reshape(9), np.asarray(color, np.float32))
+                v.user_scn.ngeom += 1
+            v.sync()
+            if n % 30 == 0:
+                print(f"t {ts - run['a']:6.1f} s   sim vs real {np.linalg.norm(ctl.pose()[0] - run['pos'][n]) * 1e3:5.1f} mm",
+                      flush=True)
+            time.sleep(max(0.0, (ts - run["a"]) / a.speed - (time.time() - wall)))
+except KeyboardInterrupt:          # Ctrl-C: stop cleanly
+    pass
+# skip the interpreter's teardown: GLFW's Wayland/EGL cleanup crashes or hangs after the viewer closed (as in
+# tips_sim.py)
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)

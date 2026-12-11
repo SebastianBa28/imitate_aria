@@ -174,6 +174,8 @@ class GPTConfig:
     position_encoding_type: str = (
         "fingertips"  # 5 for fingertips 6 for grasp + fingertips
     )
+    n_hand: int = 8  # CHANGED (imitate_aria): size of the "handN" position code
+    obj_points: tuple = ()  # CHANGED (imitate_aria): points per object (first tokens); non-empty = object-ID codes
 
 
 class GPT(nn.Module):
@@ -191,6 +193,8 @@ class GPT(nn.Module):
             self.position_encoding_size = 6
         elif config.position_encoding_type == "hand8":  # CHANGED (imitate_aria): our 8 hand points
             self.position_encoding_size = 8
+        elif config.position_encoding_type == "handN":  # CHANGED (imitate_aria): any number of hand points
+            self.position_encoding_size = config.n_hand  # CHANGED (imitate_aria)
         else:
             self.position_encoding_size = config.block_size
 
@@ -205,8 +209,16 @@ class GPT(nn.Module):
                 drop=nn.Dropout(config.dropout),
                 h=nn.ModuleList([Block(config) for _ in range(config.n_layer)]),
                 ln_f=nn.LayerNorm(config.n_embd),
+                wobj=(  # CHANGED (imitate_aria): one learned code per object, added to its point tokens
+                    nn.Embedding(len(config.obj_points), config.n_embd)  # CHANGED (imitate_aria)
+                    if config.obj_points  # CHANGED (imitate_aria)
+                    else None  # CHANGED (imitate_aria)
+                ),  # CHANGED (imitate_aria)
             )
         )
+        if config.obj_points:  # CHANGED (imitate_aria): object index of each object token
+            self.register_buffer("obj_ids", torch.repeat_interleave(  # CHANGED (imitate_aria)
+                torch.arange(len(config.obj_points)), torch.tensor(config.obj_points)), persistent=False)  # CHANGED (imitate_aria)
         self.lm_head = nn.Linear(config.n_embd, config.output_dim, bias=False)
         # init all weights, and apply a special scaled init to the residual projections, per GPT-2 paper
         self.apply(self._init_weights)
@@ -235,6 +247,7 @@ class GPT(nn.Module):
                 self.config.position_encoding_type == "fingertips"
                 or self.config.position_encoding_type == "grasp_and_fingertips"
                 or self.config.position_encoding_type == "hand8"  # CHANGED (imitate_aria)
+                or self.config.position_encoding_type == "handN"  # CHANGED (imitate_aria)
             ):  # either fingertips or grasp_and_fingertips
                 pos = torch.arange(
                     0, self.position_encoding_size, dtype=torch.long, device=device
@@ -253,6 +266,10 @@ class GPT(nn.Module):
                 )  # position embeddings of shape (1, t, n_embd)
         else:
             pos_emb = torch.zeros(1, tok_emb.shape[1], tok_emb.shape[2], device=device)
+        if self.transformer.wobj is not None:  # CHANGED (imitate_aria): object-ID codes on the object tokens
+            obj_emb = torch.zeros(1, t, tok_emb.shape[2], device=device)  # CHANGED (imitate_aria)
+            obj_emb[:, : len(self.obj_ids)] = self.transformer.wobj(self.obj_ids)  # CHANGED (imitate_aria)
+            pos_emb = pos_emb + obj_emb  # CHANGED (imitate_aria)
         x = self.transformer.drop(tok_emb + pos_emb)
         for block in self.transformer.h:
             x = block(x)
@@ -448,14 +465,15 @@ OBS_HORIZON = 10        # dataset.obs_horizon
 PRED_HORIZON = 30       # dataset.pred_horizon
 NUM_OBJECT_POINTS = 500  # dataset.num_object_points
 N_HAND = 8              # task.action_dim / 3 (AINA: 15 / 3 = 5 fingertips)
+OBJ_POINTS = (200, 300)  # CHANGED (imitate_aria): cube, tray points (load_dataset.N_OBJ), for the object-ID codes
 
 
 class AinaPolicy(nn.Module):
-    # CHANGED (deploy): sizes as arguments, the branch's constants as defaults
-    def __init__(self, n_hand=N_HAND, t_in=OBS_HORIZON, t_out=PRED_HORIZON, n_obj_points=NUM_OBJECT_POINTS):
+    # CHANGED (deploy): sizes as arguments, the branch's constants as defaults; grasp / obj_id as aina_fit.py's
+    # IL_GRASP / IL_OBJ_ID (imitate-il-500, 2026-12-11)
+    def __init__(self, n_hand=N_HAND, t_in=OBS_HORIZON, t_out=PRED_HORIZON, n_obj_points=NUM_OBJECT_POINTS,
+                 grasp=False, obj_id=False):
         super().__init__()
-        if n_hand not in (5, 8):
-            raise ValueError(f"AinaPolicy: n_hand must be 5 (fingertips) or 8 (hand8), got {n_hand}")
         self.n_hand, self.t_in, self.t_out, self.n_obj_points = n_hand, t_in, t_out, n_obj_points
         self.encoder = VNMLP(
             in_channels=t_in,
@@ -473,7 +491,9 @@ class AinaPolicy(nn.Module):
                 n_embd=512,                     # learner.policy.output_dim
                 dropout=0.1,                    # learner.policy.dropout
                 use_position_encoding=True,     # learner.policy.use_position_encoding
-                position_encoding_type="hand8" if n_hand == 8 else "fingertips",
+                position_encoding_type={5: "fingertips", 8: "hand8"}.get(n_hand, "handN"),  # CHANGED (imitate_aria)
+                n_hand=n_hand,  # CHANGED (imitate_aria)
+                obj_points=OBJ_POINTS if obj_id else (),  # CHANGED (imitate_aria): aina_fit.py IL_OBJ_ID
             )
         )
 
@@ -487,6 +507,10 @@ class AinaPolicy(nn.Module):
             loss_reduction="sum",
             predict_distribution=False,         # learner.predict_distribution
         )
+        # CHANGED (imitate_aria): grasp logits for the 30 future steps from the mean of the hand tokens' features
+        self.grasp_head = nn.Linear(512, t_out) if grasp else None
+        self.grasp_logits = None  # (B, t_out), set by forward when the head exists
+        self.last_grasp = None    # CHANGED (deploy): sigmoid of the last prediction's grasp logits (B, t_out)
 
     def forward(self, input_data, stddev=None, target=None):
 
@@ -510,6 +534,8 @@ class AinaPolicy(nn.Module):
 
         # Input it to the policy
         features = self.policy(vn_repr_tokens)  # (B, N, out_features)
+        if self.grasp_head is not None:  # CHANGED (imitate_aria)
+            self.grasp_logits = self.grasp_head(features[:, -self.n_hand:].mean(dim=1))  # CHANGED (imitate_aria)
 
         # Input to the head
         pred_action = self.head(
@@ -526,6 +552,8 @@ class AinaPolicy(nn.Module):
         """From PointPolicy.predict_action: (B, 10, 500 + 8, 3) -> future hand points (B, 30, 8, 3)."""
         pred_action = self.forward(input_data, stddev=None)
         future_hand_points = pred_action[:, -self.n_hand:, :].view(-1, self.n_hand, self.t_out, 3)
+        # CHANGED (deploy): the grasp probabilities go to last_grasp (the return stays the points, as core.py expects)
+        self.last_grasp = None if self.grasp_head is None else torch.sigmoid(self.grasp_logits)
         return future_hand_points.permute(0, 2, 1, 3)
 
     # CHANGED (deploy): the interface deploy/policies/core.py uses
@@ -539,6 +567,11 @@ class AinaPolicy(nn.Module):
                 "encoder.0.map_to_feat.weight": (1, self.t_in, "t_in"),
                 "head.net.4.weight": (0, 3 * self.t_out, "t_out * 3"),
                 "policy.transformer.h.0.attn.bias": (2, self.n_obj_points + 21, "n_obj_points + 21")}
+        for key, on, what in (("grasp_head.weight", self.grasp_head is not None, "grasp"),
+                              ("policy.transformer.wobj.weight", self.policy.transformer.wobj is not None, "obj_id")):
+            if (key in sd) != on:
+                raise ValueError(f"checkpoint {'has' if key in sd else 'lacks'} {key}: policy.model.kwargs {what} "
+                                 f"must be {key in sd}")
         for key, (dim, n, what) in want.items():
             if key not in sd:
                 raise ValueError(f"checkpoint has no {key}: not an AINA policy state_dict?")

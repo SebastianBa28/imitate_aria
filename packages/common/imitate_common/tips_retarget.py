@@ -30,7 +30,7 @@ from pathlib import Path
 import numpy as np
 
 from . import hand
-from .hand_points import HandScaler, flange_to_palm, transform_points
+from .hand_points import HandScaler, flange_to_palm, palm_from_keypoints, transform_points
 from .orca_kinematics import OrcaHand
 from .retarget import HumanToOrca, ThumbCurl, ThumbPrior, Weights, orca_to_human
 from .transforms import matrix_to_quat, pose_to_matrix, quat_to_matrix
@@ -107,6 +107,7 @@ class TipsToOrca:
         self.palm_follow = float(palm_follow)
         self.palm_max_step, self.palm_max_tilt = np.deg2rad(palm_max_step_deg), np.deg2rad(palm_max_tilt_deg)
         self.T_prev = None                      # the last solution's palm: the rotation constraint's reference
+        self.last_clamp = {}                    # the last palm fit: how far the fit wanted to turn, which limit bit
         # the human wrist + knuckles in the palm frame (fixed: knuckles at zero abduction, like orca_to_human)
         self.palm_human = orca_to_human(np.zeros(hand.NUM_JOINTS), self.scaler, self.model)[5:]
         lo, hi = np.deg2rad(hand.ROM_DEG["wrist"])
@@ -148,23 +149,32 @@ class TipsToOrca:
         """The palm pose putting the hand's human-sized fingertips at joints q onto the targets, its rotation
         constrained against the previous palm (module docstring)."""
         A = orca_to_human(q, self.scaler, self.model)[:5]
-        T = kabsch(A, tgt)
+        T = self._constrain(kabsch(A, tgt), self.palm_follow)
+        T[:3, 3] = tgt.mean(0) - T[:3, :3] @ A.mean(0)                  # the position always follows the tips
+        return T
+
+    def _constrain(self, T, follow):
+        """T's rotation limited against the previous palm: `follow` share of the way, at most palm_max_step,
+        normal within palm_max_tilt of facing down (module docstring). Position unchanged."""
+        T = np.asarray(T, dtype=np.float64).copy()
         if self.T_prev is None:
             return T
         R0 = self.T_prev[:3, :3]
-        w = _log(T[:3, :3] @ R0.T) * self.palm_follow                  # a share of the way to the fit ...
+        w = _log(T[:3, :3] @ R0.T) * follow                              # a share of the way to the fit ...
         n = np.linalg.norm(w)
         if n > self.palm_max_step:                                      # ... at most max_step per call
             w *= self.palm_max_step / n
         R = _exp(w) @ R0
+        self.last_clamp = {"fit_step_deg": float(np.degrees(np.linalg.norm(_log(T[:3, :3] @ R0.T)))),
+                           "step_clamped": bool(n > self.palm_max_step), "tilt_clamped": False}
         normal = R[:, 1]                                                # +y: out of the palm
         tilt = np.arccos(np.clip(-normal[2], -1.0, 1.0))                # from facing straight down
         if tilt > self.palm_max_tilt:
+            self.last_clamp["tilt_clamped"] = True
             axis = np.cross(normal, [0.0, 0.0, -1.0])
             axis = axis / np.linalg.norm(axis) if np.linalg.norm(axis) > 1e-9 else np.array([1.0, 0.0, 0.0])
             R = _exp(axis * (tilt - self.palm_max_tilt)) @ R
         T[:3, :3] = R
-        T[:3, 3] = tgt.mean(0) - R @ A.mean(0)                          # the position always follows the tips
         return T
 
     def __call__(self, targets):
@@ -192,6 +202,45 @@ class TipsToOrca:
         err = np.linalg.norm(self.tips_human(T, q) - tgt, axis=1)
         return {"T_palm": T, "q": q, "flange_pos": T_flange[:3, 3].copy(), "flange_quat": matrix_to_quat(T_flange[:3, :3]),
                 "wrist": wrist, "tip_err": err, "at_limit": res.at_limit}
+
+
+    def solve8(self, keypoints):
+        """8 human keypoints (KEYPOINT_NAMES order: 5 tips, wrist, index / pinky knuckle), base frame -> the same dict
+        as __call__. The palm comes from the wrist + knuckles (HumanToOrca's palm frame, hand_points.
+        palm_from_keypoints), only rate- and tilt-limited (no damping: the triangle pins the palm down well); the
+        fingers by A+B for the tips in that palm frame."""
+        kp = np.asarray(keypoints, dtype=np.float64)[:8]
+        if not np.isfinite(kp).all():
+            raise ValueError("keypoint targets contain NaN")
+        T = palm_from_keypoints(kp, self.h2o.R_palm_wf) @ self.h2o.palm_offset
+        T = self._constrain(T, 1.0)
+        self.T_prev = T.copy()
+        res = self._fingers(kp[:5], T)
+        q = res.q.copy()
+        wrist = self.wrist_for(T[:3, :3])
+        q[_WRIST_I] = wrist
+        T_flange = T @ np.linalg.inv(self.flange_to_palm(wrist))
+        err = np.linalg.norm(self.tips_human(T, q) - kp[:5], axis=1)
+        return {"T_palm": T, "q": q, "flange_pos": T_flange[:3, 3].copy(), "flange_quat": matrix_to_quat(T_flange[:3, :3]),
+                "wrist": wrist, "tip_err": err, "at_limit": res.at_limit}
+
+
+    def solve_palm(self, palm3, q_fingers):
+        """3 human palm keypoints (wrist, index / pinky knuckle), base frame, + the finger joints to hold (17,; its
+        wrist entry is replaced) -> the same dict as __call__ (tip_err = 0: no fingertip targets). For the
+        palm + grasp models: the palm from the triangle as in solve8, the fingers from elsewhere (a grasp posture)."""
+        kp = np.zeros((8, 3))
+        kp[5:8] = np.asarray(palm3, dtype=np.float64)[:3]
+        if not np.isfinite(kp).all():
+            raise ValueError("palm targets contain NaN")
+        T = self._constrain(palm_from_keypoints(kp, self.h2o.R_palm_wf) @ self.h2o.palm_offset, 1.0)
+        self.T_prev = T.copy()
+        q = np.asarray(q_fingers, dtype=np.float64).copy()
+        wrist = self.wrist_for(T[:3, :3])
+        q[_WRIST_I] = wrist
+        T_flange = T @ np.linalg.inv(self.flange_to_palm(wrist))
+        return {"T_palm": T, "q": q, "flange_pos": T_flange[:3, 3].copy(), "flange_quat": matrix_to_quat(T_flange[:3, :3]),
+                "wrist": wrist, "tip_err": np.zeros(5), "at_limit": np.zeros(len(q), bool)}
 
 
 def keypoints_human(T_base_palm, q, scaler, model=None):

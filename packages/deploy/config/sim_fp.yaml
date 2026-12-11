@@ -3,11 +3,19 @@
 # AINA's network, 5 fingertips in and out, 500 object points = FoundationPose mesh slots cube 200 + tray 300, mean/std
 # in the checkpoint), copied to packages/policy/policies/dec10_fp/ (gitignored).
 arm:
-  # the hand as on origin/control (2026-12-10, 78796b3): ORCA straight on the flange, 8 mm adapter at 45 deg (no L
-  # bracket), palm level and facing the table at home; home read at the robot 2026-12-09, arm joints below
-  T_flange_mount: [0.0, 0.0, 0.008, 0.0, 0.0, 45.0]
-  home: [0.3318, -0.0211, 0.4313, 0.9119, -0.393, 0.1183, -0.0093]
-  home_joints_deg: [3.9, -43.4, -7.1, -160.5, -11.5, 129.9, 51.2]
+  # the hand as at the robot on 2026-12-10 (packages/sim/recordings/arm_dec10/station.yaml, the station's config during
+  # the arm recording): the 90 deg L bracket Franka_90deg_ORCAv2_revU (RWR_Task2_Mount.3mf), leg on the flange, the 8 mm
+  # adapter on its base plate: with the ORCA wrist straight the palm is level. Home read at the robot that day.
+  T_flange_mount: [-0.09812, 0.0, 0.08196, 90.0, 0.0, 90.0]
+  parts:                            # drawn and collided in the sim (sim/model.py), as in the station's 3D view
+    # bracket: a 40k-triangle copy of assets/robot/bracket.stl (MuJoCo takes <= 200k; open3d quadric decimation,
+    # 0.6 mm median / 2.4 mm max from the original surface)
+    - {name: bracket, mesh: ../sim/sim/assets/meshes/mount/bracket_40k.stl, mesh_scale: 0.001, parent: flange,
+       T: [-0.03982, 0.0, 0.0902, -90.0, 0.0, -90.0]}
+    - {name: adapter, mesh: assets/robot/adapter.stl, mesh_scale: 0.001, parent: mount,
+       T: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]}
+  home: [0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]
+  home_joints_deg: [2.8, -8.8, -6.9, -144.8, -3.7, 74.5, -1.4]
   workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}
 policy:
   plugin: deploy.policies.tips_track:TipsTrackPolicy
@@ -16,12 +24,13 @@ policy:
   model: {module: "deploy.policies.models.aina:AinaPolicy", keypoints: 5, t_in: 10, t_out: 30, n_obj_points: 500,
           stats: null}
   hand_scale_file: null             # null = packages/retarget/hand_scale.json (the operator's fitted hand)
-  # wrist free = the ORCA wrist takes palm rotation first, keeping the flange closest to arm.home's orientation
-  # (wrist_deg there), as origin/control; fingers by A+B (retarget.py), the palm fitted to the 5 tips
+  # wrist fixed at -37 deg as the station runs it with the bracket (the arm takes all palm pitch; measured -35 at
+  # home); free = the wrist takes palm rotation first (control's no-bracket setting). Fingers by A+B (retarget.py),
+  # the palm fitted to the 5 tips
   # palm_*: the palm's rotation, which 5 fingertips pin down badly (finger curl reads as palm rotation; unconstrained
   # it flipped the ORCA palm-up): each tick a share (palm_follow) of the way to the fitted rotation, at most
   # palm_max_step_deg, the palm normal within palm_max_tilt_deg of facing the table (demos: p95 8.5 deg/tick, <~31 tilt)
-  retarget: {wrist: free, wrist_deg: -53.0, iters: 3, palm_follow: 0.3, palm_max_step_deg: 10.0, palm_max_tilt_deg: 40.0}
+  retarget: {wrist: fixed, wrist_deg: -37.0, iters: 3, palm_follow: 0.3, palm_max_step_deg: 10.0, palm_max_tilt_deg: 40.0}
   # a new chunk every replan_every ticks, blended over the last window_s (weight exp(-k age/dt)), each new one faded
   # in over ramp_s; the target is read lookahead_s ahead
   chunk: {replan_every: 1, window_s: 1.0, k: 0.5, ramp_s: 0.0, lookahead_s: 0.1}

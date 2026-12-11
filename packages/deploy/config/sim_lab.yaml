@@ -1,0 +1,7 @@
+# On top of config/sim_fp.yaml: the lab trainings of 2026-12-11 (cluster il_runs/lab_{hold,filter}_{tips,all8,palm_grasp},
+# AINA's network on rubiks-lab-hold / rubiks-lab-filter, 96 episodes recorded in the lab, 10 held out: 4, 14, ..., 94).
+# Checkpoints in packages/policy/policies/dec11_lab/ (gitignored); TipsTrackPolicy reads tips (5) / all8 (8) itself.
+policy:
+  checkpoint: ../policy/policies/dec11_lab/lab_hold_all8_best.pt
+sim:
+  demo_starts: config/demo_layouts/lab_hold_starts.json   # the lab demos' starts (export_demo_starts.py, 96 episodes)
