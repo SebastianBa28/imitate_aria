@@ -68,9 +68,13 @@ replays within 1.4 mm / 0.8 deg and every check passes, so the tools add no gap 
 
 Rates: arm pose ~29-30 Hz, arm joints ~30 Hz, hand 100 Hz, no gap > 37 ms; commands 10 Hz.
 
-**Missing in every bag: `/paco/franka_robot_state_broadcaster/robot_state`** (FrankaState: external wrench, robot
-mode). Probably not published by the NUC's controller. So there is no Franka force estimate: detect contact from the
-arm stopping short of its command, the finger deflection (command vs measured) and the motor currents.
+**Missing in these four bags: `/paco/franka_robot_state_broadcaster/robot_state`** (FrankaState: external wrench,
+robot mode). The NUC does publish it, but rosbag2 could not resolve the type: the locally built `franka_msgs`
+(`packages/deploy/ros_msgs/install`) is not on the pixi env's AMENT_PREFIX_PATH, and colcon's setup script does not
+add it there. Fixed 2026-12-11 with `station/franka_env.sh` (sourced before `ros2 bag record` and `extract.py`;
+checked on a test domain: 30 Hz recorded). For these four logs: detect contact from the arm stopping short of its
+command, the finger deflection and the motor currents. **A repeat of `touch` with the force (`bag_touch2` ->
+`logs/dec12/touch2_real.npz`) may have been recorded after the handover was written: use it if it is there.**
 
 ## Findings from the health check (the starting point of the gap analysis)
 

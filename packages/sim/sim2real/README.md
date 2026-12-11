@@ -56,11 +56,13 @@ station.yaml has another home, mount or workspace than the plans were built for:
 
 **Terminal 2: the recording** (from `~/imitate_aria/packages/deploy`):
 ```bash
-ROS_DOMAIN_ID=7 pixi run --as-is -e pose ros2 bag record -s mcap -o $REC/bag_$T \
+ROS_DOMAIN_ID=7 pixi run --as-is -e pose bash -c "source $S2R/station/franka_env.sh && ros2 bag record -s mcap -o $REC/bag_$T \
   /right/arm/end_effector_pose_cmd /right/arm/end_effector_pose /paco/joint_states \
   /paco/franka_robot_state_broadcaster/robot_state /right/hand/command /right/hand/joint_states \
-  /policy/state /policy/command /policy/metrics /tracker/object_points /tracker/metrics
+  /policy/state /policy/command /policy/metrics /tracker/object_points /tracker/metrics"
 ```
+`franka_env.sh` makes the locally built `franka_msgs` visible to rosbag2: without it the Franka state (external
+force, robot mode) is silently dropped ("unknown type"), as in the first four Dec 11 bags.
 
 **Terminal 3: the camera snapshots** (`hand`, `kin`, `touch`; not needed for `grid`):
 ```bash
@@ -74,8 +76,10 @@ IMITATE_DEPLOY_CONFIG=$REC/station_$T.yaml ROS_DOMAIN_ID=7 pixi run --as-is -e h
    still (`policy.done` = 1). **Stop**.
 4. Ctrl-C in terminals 2 and 3, then convert the bag:
    ```bash
-   pixi run --as-is -e pose python $S2R/station/extract.py $REC/bag_$T $T      # -> $REC/<T>_real.npz
+   pixi run --as-is -e pose bash -c "source $S2R/station/franka_env.sh && python $S2R/station/extract.py $REC/bag_$T $T"
    ```
+   -> `$REC/<T>_real.npz` (named after the bag folder: a repeat recorded as `bag_touch2` gives `touch2_real.npz`;
+   pass the plan's test name, e.g. `touch`, as the second argument).
    It prints the run's length, whether the plan finished, and whether currents and the Franka state were recorded.
 
 Start is refused (message in the GUI / Events) when the arm is more than 3 cm / 10 deg from `arm.home`: press Home.

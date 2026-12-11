@@ -1,7 +1,8 @@
 """A test session's bag -> one log per run (Start .. end of the plan or Stop), in s2r_common.LOG_KEYS.
 
     cd ~/imitate_aria/packages/deploy
-    pixi run --as-is -e pose python $S2R/station/extract.py $REC/bag <test>      # -> $REC/<test>_real[_k].npz
+    pixi run --as-is -e pose bash -c "source $S2R/station/franka_env.sh && python $S2R/station/extract.py $REC/bag_<name> <test>"
+    # -> $REC/<name>_real[_k].npz (franka_env.sh: without it the Franka state can't be decoded)
 
 Times are seconds from the run's first policy tick. The cube / tray poses come from the tracker's slots (Kabsch onto
 config/meshes/<obj>_points.npy), when the bag has /tracker/object_points.
@@ -152,7 +153,10 @@ for i, run in enumerate(runs):
     for k in ("tick", "seg", "trial", "capture"):
         out[k] = np.array([d.get(f"policy.{k}", -1) for _, d in run], dtype=float).astype(int)
     out["test"] = np.array(test)
-    name = f"{test}_real" + (f"_{i}" if len(runs) > 1 else "") + ".npz"
+    # named after the bag folder (bag_touch2 -> touch2_real.npz), so a repeated session never overwrites the first;
+    # the test (which plan) is stored inside
+    stem = bag.name[4:] if bag.name.startswith("bag_") else test
+    name = f"{stem}_real" + (f"_{i}" if len(runs) > 1 else "") + ".npz"
     np.savez(bag.parent / name, **out)
     done = run[-1][1].get("policy.done", 0)
     print(f"{bag.parent / name}: {out['t_tick'][-1]:.0f} s, {len(run)} ticks, plan {'finished' if done else 'stopped early'}"
