@@ -57,7 +57,7 @@ $UV python ../sim/sim2real/compare.py ../sim/sim2real/logs/dec12/touch_real.npz 
 hold everything the bags have.) Pipeline self-test done on the station: a sim run fed back as if it were the robot
 replays within 1.4 mm / 0.8 deg and every check passes, so the tools add no gap of their own.
 
-## What was recorded (2026-12-11, ~20:25-21:10, all four complete)
+## What was recorded (2026-12-11 evening, all five runs complete)
 
 | test | plan | what the robot did | data |
 |---|---|---|---|
@@ -65,66 +65,129 @@ replays within 1.4 mm / 0.8 deg and every check passes, so the tools add no gap 
 | `grid` | 8067 ticks, 13.4 min | palm at 90 poses (positions x 5 orientations), 2.5 s hold each | complete, currents |
 | `kin` | 895 ticks, 1.5 min | 4 arm poses x 3 hand postures, held | complete, 12 snapshots |
 | `touch` | 1870 ticks, 3.1 min | index fingertip pad lowered at 3 mm/s to 4 mm below the calibrated table plane at 6 spots, 2 s press | complete, 6 snapshots |
+| `touch2` | same plan as `touch` | repeat of `touch` with the Franka state recorded (`bag_touch2` -> `touch2_real.npz`, test name `touch` inside) | complete, currents, FrankaState 29 Hz (robot_mode 2 = move throughout), no snapshots |
 
 Rates: arm pose ~29-30 Hz, arm joints ~30 Hz, hand 100 Hz, no gap > 37 ms; commands 10 Hz.
 
-**Missing in these four bags: `/paco/franka_robot_state_broadcaster/robot_state`** (FrankaState: external wrench,
-robot mode). The NUC does publish it, but rosbag2 could not resolve the type: the locally built `franka_msgs`
-(`packages/deploy/ros_msgs/install`) is not on the pixi env's AMENT_PREFIX_PATH, and colcon's setup script does not
-add it there. Fixed 2026-12-11 with `station/franka_env.sh` (sourced before `ros2 bag record` and `extract.py`;
-checked on a test domain: 30 Hz recorded). For these four logs: detect contact from the arm stopping short of its
-command, the finger deflection and the motor currents. **A repeat of `touch` with the force (`bag_touch2` ->
-`logs/dec12/touch2_real.npz`) may have been recorded after the handover was written: use it if it is there.**
 
-## Findings from the health check (the starting point of the gap analysis)
+**The Franka state** (`/paco/franka_robot_state_broadcaster/robot_state`: external wrench `o_f_ext_hat_k`, robot
+mode) is missing in the first four bags: rosbag2 could not resolve the locally built `franka_msgs`
+(`packages/deploy/ros_msgs/install` is not on the pixi env's AMENT_PREFIX_PATH; colcon's own setup script does not
+add it). Fixed with `station/franka_env.sh` (sourced before `ros2 bag record` and `extract.py`); `touch2` has it.
 
-1. **Touch: the Dec 11 calibrated table plane is wrong by up to ~1 cm.** At the 2 s press, from the measured joints
-   (arm + hand) and the sim's kinematics, the lowest point of the index pad relative to the calibrated plane:
+## Findings from the data (the starting point of the gap analysis)
 
-   | spot | x, y (m) | pad vs calibrated table | observed by the user |
-   |---|---|---|---|
-   | 1 | 0.38, -0.12 | -2.6 mm | touched |
-   | 2 | 0.38, +0.10 | +5.9 mm | ~1 cm gap |
-   | 3 | 0.46, -0.02 | +1.2 mm | ~1 cm gap |
-   | 4 | 0.54, -0.14 | -3.5 mm | touched |
-   | 5 | 0.54, +0.10 | +4.6 mm | ~1 cm gap |
-   | 6 | 0.46, +0.20 | +3.8 mm | ~1 cm gap |
+1. **Touch: the Dec 11 calibrated table plane is wrong by up to ~1 cm; the measurement repeats to ~1 mm.** At the 2 s
+   press, the lowest point of the index pad relative to the calibrated plane, from the measured joints (arm + hand)
+   and the sim's kinematics:
 
-   So the real table is lower than the calibrated plane by ~5-10 mm at y >= 0 and less at y ~ -0.13: a tilt about the
-   x axis (+ an offset), consistent with the hand-eye calibration's rotation error (median 1.65 deg; residuals 8.2 mm
-   median, 12.9 max, in `config/s2r/world_base_calib.json`). The touch snapshots' depth images (fingertip above the
-   table) can measure the gaps at spots 2, 3, 5, 6; the contact spots give upper bounds. Fit the sim's table plane
-   (`sim_s2r.yaml` sim.table) from these; don't edit the calibration files. The user also noted: the robot base stands
-   on a 1.5 cm plate (only the base; table, cube, tray are not on it). The calibration measures the table relative to
-   the robot base directly, so this only changes the drawn pedestal in the sim (`model.py`: pedestal), not geometry.
-2. **The real arm settles far from its command (friction).** Holding still at home: 5-12 mm / 3-7 deg off, depending
+   | spot | x, y (m) | `touch` | `touch2` | user saw |
+   |---|---|---|---|---|
+   | 1 | 0.38, -0.12 | -2.6 mm | -2.6 mm | touched |
+   | 2 | 0.38, +0.10 | +5.9 mm | +4.9 mm | ~1 cm gap |
+   | 3 | 0.46, -0.02 | +1.2 mm | -0.0 mm | ~1 cm gap |
+   | 4 | 0.54, -0.14 | -3.5 mm | -3.6 mm | touched |
+   | 5 | 0.54, +0.10 | +4.6 mm | +4.2 mm | ~1 cm gap |
+   | 6 | 0.46, +0.20 | +3.8 mm | +3.7 mm | ~1 cm gap |
+
+   Where the pad (by the model) is at or above the calibrated plane, the user saw a ~1 cm gap: the real table there is
+   ~1 cm below the pad, i.e. ~0.5-1.4 cm below the calibrated plane; where the model puts the pad 2.6-3.6 mm into the
+   plane it touched (real table within ~0-4 mm of the plane). A tilt about the base x axis (lower towards +y) plus an
+   offset, consistent with the hand-eye's rotation error (median 1.65 deg; residuals 8.2 mm median, 12.9 max). The
+   touch snapshots (`captures_touch`, at each press) show the fingertip and the table in both depth images: measure the
+   gaps at spots 2, 3, 5, 6 there (pad vs table plane fitted to the depth around it, in the camera frame: independent
+   of the hand-eye). The robot base stands on a 1.5 cm plate (user): the calibration measures the table relative to the
+   base directly, so this only moves the drawn pedestal in the sim, not the table.
+   **This error is in the station's calibration, so it also affects deployment** (FoundationPose object points are
+   put in the robot frame through the same T_base_world): tell the user; recalibrating the hand-eye is their call. The
+   sim must follow the station as it is, so the sim gets the *real* table (fitted), and the station keeps its file.
+2. **The Franka force estimate is useless for light contact.** In `touch2` it changes by -1.4 to -2.5 N in z between
+   hovering 5 cm up and pressing, at *every* spot, also where the finger never touched: a pose-dependent bias of the
+   estimate, larger than the contact force. Contact in these presses was light (the arm stopped 3-4 mm short of its
+   command; no measurable finger deflection: index mcp/pip 15.0/13.6 deg measured for 15/15 commanded at every spot).
+   Use the Franka state for robot mode / reflexes; read contact from geometry, finger deflection and currents.
+3. **The real arm settles far from its command (friction).** Holding still at home: 5-12 mm / 3-7 deg off, depending
    on where it came from (hysteresis). Over the grid: median 11.9 mm, p90 15.3, max 18.7 mm; rotation median 7.4 deg,
-   max 11.6 deg after 2.5 s, still shrinking slowly (pose 40: 17.3 -> 15.2 mm over the hold). In the touch presses
-   the flange stayed 2.7-4.1 mm above the command in z at every spot (contact or not). The Dec 10 fit
-   (`real_arm.py`, Coulomb friction per joint + MPC reference model; 2.5 mm on an unseen run around home) has to be
-   checked/refit on `grid` (the whole workspace): this is the biggest arm effect.
-3. **Hand currents at rest are large** (wrist ~-640 mA holding the hand, fingers 100-500 mA in neutral; 6.5 mA
-   resolution, limit 900 mA): read contact/grasp as a change from the same posture's rest current (`hand` test
-   `rest` segments give the baselines).
-4. hand_node at startup: "Motors did not settle within 5 s (still short of goal: [1, 6, 7])" (motor ids): some joints
-   stop short of neutral; the `hand` ROM/step data will show which joints stop short of commands.
+   max 11.6 deg after 2.5 s, still shrinking slowly (pose 40: 17.3 -> 15.2 mm over the hold). In the touch presses the
+   flange stayed 2.7-4.1 mm above the command in z. The Dec 10 fit (`sim/real_arm.py`: delay + MPC reference model +
+   Cartesian spring-damper + Coulomb friction per joint; 2.5 mm RMS on an unseen run around home) must be refit on
+   `grid` (+ the arm parts of the other logs): this is the biggest arm effect.
+4. **Hand currents at rest are large** (wrist ~-640 mA holding the hand, fingers 100-500 mA in neutral; 6.5 mA
+   resolution, limit 900 mA): contact/grasp = change from the same posture's rest current (`hand` test `rest`
+   segments: neutral, open, fist).
+5. hand_node at startup: "Motors did not settle within 5 s (still short of goal: [1, 6, 7])" (motor ids): some joints
+   stop short of their targets; the `hand` ROM/step data shows which and by how much.
 
-## What's next (in this order)
+## Apply the findings in the sim (offline, in this order)
 
-1. Replay all four logs in the sim (`sim_run.py replay`), run `compare.py`, write the "before" table.
-2. `hand`: fit the hand servo model per joint group (kp, damping, force limit, delay, deadband/stop-short) in
-   `sim_s2r.yaml` (`model.py` reads `sim.hand`... add what is missing as sim-only keys); check ROM ends and joint
-   signs (the URDF signs vs orca_core were never verified: use the ROM-end snapshots, see 4.).
-3. `grid` (+ `hand`, `kin`, `touch` arm parts): refit the arm controller (`packages/sim/robot_id/fit_dynamics.py`
-   style) on the grid data, keep the Dec 10 run as a check; report settled-error gaps.
-4. `kin`: draw the robot model (meshes in `packages/sim/sim/assets/meshes`, bracket/adapter) into both cameras with
-   the Dec 11 calibration at the measured joints; compare to depth + silhouette; fit one rigid offset per pose (takes
-   out the hand-eye error) -> fingertip/link residuals; same on the `hand` ROM-end snapshots for the joint signs.
-5. `touch`: fit the table plane; then the contact (pad stiffness, finger compliance) from the two contact spots.
-6. Fix the sim's grasping (cube not lifted without `sim.sticky_grasp`), then build the `grasp` plans (cube-relative;
-   `s2r_policy.PlanPlayer` already supports `cube_rel` rows and re-reads the cube per trial) for a later session; and
-   the perception session (README) was not recorded yet.
-7. Report before/after per test, and what is still not modelled.
+Everything sim-side goes in `packages/deploy/config/sim_s2r.yaml` (new keys read by `sim/model.py` / `sim/robot.py`
+/ `sim/real_arm.py`) or new parameter files next to them; never in `config/s2r/` (the station's copy) or `station.yaml`.
+After each step: `sim_run.py replay` the affected logs, `compare.py`, keep the report (before/after table per test in
+`logs/dec12/reports/`).
+
+0. **Baseline.** Replay all five logs with the current sim, run `compare.py`, save the reports as "before". Note
+   `compare.py`'s touch metric uses `o_f_ext` (finding 2: useless): change it to the geometric one (pad height at
+   contact onset = where the arm stops following the command / the finger deflects), and add the kin analysis (5.).
+1. **Table plane** (touch + touch2 + `captures_touch` depth): fit a plane (height + tilt about x and y) to: pad heights
+   at the contact spots (1, 4: table at or slightly above the pad's lowest point), and the gaps measured in the depth
+   images at 2, 3, 5, 6. Add `sim.table: {plane: [a, b, c]}` (z = a + b x + c y, base frame) to `model.py` (it takes
+   precedence over `tilt_from_calibration`) and set it in `sim_s2r.yaml`. Also `plans.table_z` uses the sim's table, so
+   later plans (grasp) automatically use the fitted table. Check: replayed touch logs touch at 1, 4 and not at 2, 3,
+   5, 6, as on the robot. Draw the 1.5 cm base plate under the robot (cosmetic).
+2. **Hand servos** (`hand`): per joint (or per group: wrist, thumb, abduction, flexion) fit kp, kv/damping, force limit,
+   a command delay and any stop-short (deadband / static friction: the real joints stop short, e.g. index 15/15 deg
+   commanded -> 15.0/13.6 measured) so that ROM ends, steps (delay, rise, overshoot, steady-state) and the chirps match;
+   gravity on the wrist (it carries the hand: -640 mA at rest). Fit a mA <-> N m scale per joint from the rest
+   currents and the sim's actuator forces (the same postures). Today `model.py` has one `hand` block (kp 1.5, kv 0.03,
+   force 1 N m, wrist kp 30 / force 6): make it per joint from `sim_s2r.yaml`.
+3. **Arm controller** (`grid`, plus hand/kin/touch arm data; check on `recordings/arm_dec10`): refit `real_arm_params`
+   with `robot_id/fit_dynamics.py` (adapt it to these logs: same replay, more poses) so the settled errors and their
+   hysteresis (finding 3) match. Store as a new params file (e.g. `sim/real_arm_params_dec12.json`) selected from
+   `sim_s2r.yaml`; keep the Dec 10 one. Report settled-error gaps per grid pose, joint gaps (the controller's
+   redundancy choice), and the tracking during moves.
+4. **Joint signs / zeros of the ORCA** (`captures_hand`: a snapshot at both ends of every joint's range): project the
+   sim's hand at the measured joints into both cameras (Dec 11 K + `T_base_world @ T_world_cam`, colour 960x720) and
+   compare with the real images/depth: each joint must move its finger the same way (URDF signs vs orca_core were never
+   verified). A wrong sign or zero is a fix in `imitate_common` (kinematics) and must be reported to the user (the
+   station's kinematics package on `control-fp` would have the same error).
+5. **Kinematics** (`captures_kin`, 12 poses): render the robot (meshes incl. bracket/adapter) at the measured joints into
+   both depth images, ICP one rigid offset per pose (absorbs the hand-eye error), then per-fingertip / per-link residuals
+   (pass: <= 5 mm median, <= 10 mm p90). The fitted offsets across poses also tell whether the hand-eye error is a
+   fixed transform (then: the sim's cameras and table are corrected with it).
+6. **Contact** (touch contact spots + later grasp): pad/finger friction and softness (`solref`/`solimp`, condim) for
+   the hand capsules; then the cube grasp (next section).
+7. Report: before/after per test, what is still not modelled, size of the remaining gaps.
+
+## Before session 5 (grasping + perception at the station)
+
+Session 5 = `grasp` (cube from 3 approach yaws x 2 heights x 3 grasps: pinch, power, the station's `policy.grasp`
+open/closed postures; lift 10 cm, hold 3 s, set down, release; 2 repeats) + the perception layouts (README). To prepare,
+offline:
+
+1. Steps 1 (table), 2 (hand) and 6 (contact) above: the grasp plans' heights and the hand closure depend on them.
+2. **Make the sim grasp physically** without `sticky_grasp`: the cube must be lifted by friction (MuJoCo: `condim` 4-6,
+   elliptic cones / `impratio`, `noslip_iterations`, finger capsule friction, servo force limits from step 2). Check it
+   lifts with the cube at 80 and 100 g (mass unknown) and both results agree; else ask the user to weigh it.
+3. **Build `grasp` in `plans.py`**: rows with `cube_rel = True` (the arm targets are given for the cube at
+   `cube_nominal` = (x, y, yaw) and `PlanPlayer` moves each trial's targets with the cube FoundationPose reports at the
+   trial's start; `cube_tol` = how far the cube may be from the mark, e.g. 3 cm / 15 deg). Each trial: from home to
+   10 cm above the cube (open), down at 2-3 cm/s to the grasp height, 1 s hold (rest-current baseline), close over
+   1.5 s, hold 1 s, lift 10 cm at 3 cm/s, hold 3 s (snapshot), set down, open, up, home. Validate in the sim for every
+   cube pose in the tolerance box (corners + yaw ends): joint margins, no unintended contact (allow hand-cube and
+   hand-table only during the grasp segments: extend `check_run`'s `allow_touch` to name bodies), table clearance
+   outside the grasp, and that the sim lifts the cube. Put `cube_nominal` where the user can mark it on the table
+   (front-middle, reachable from all 3 yaws), and write the mark's coordinates in the README.
+4. **Station procedure for session 5** (add it to the README next to the other sessions): the hand-current patch;
+   station `pixi run --as-is -e pose real` with the grasp config (`make_config.py grasp` sets `vision.enabled: true`:
+   the FoundationPose tracker starts, needs the `pose` env); **Track objects** in the GUI before Start (PlanPlayer
+   refuses Start without a tracked cube, or with the cube off the mark); the bag with `franka_env.sh` and the topics
+   incl. `/tracker/object_points /tracker/metrics`; `capture.py` for the snapshots; `extract.py` (also with
+   `franka_env.sh`) gives cube/tray poses per tracker message (Kabsch on the slots). Between trials the user puts the
+   cube back on the mark only if it fell off (the plan re-reads it).
+5. Dry-run the whole session-5 chain on a test domain (as on Dec 11, with `tools/fake_station.py` + a fake arm that
+   follows its commands; the fake tracker's cube must be on the mark).
+6. Perception: nothing to build; the README procedure is ready. The analysis (tracker pose vs the sim's rendering of
+   the same layout, depth residual on the table) needs the table fit (1.) first.
 
 ## Things that bit us (save time)
 
