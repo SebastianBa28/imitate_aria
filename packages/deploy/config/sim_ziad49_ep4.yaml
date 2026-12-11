@@ -1,0 +1,15 @@
+# Start of episode 4 (frame 1), written by packages/sim/episode_start.py: objects where they were,
+# the palm triangle where the human hand started. Merged over config/sim.yaml by the sim-ours / sim-aina tasks.
+sim:
+  palm_start: [0.2026, -0.2484, 0.2423]
+  palm_start_quat: [-0.37703, 0.62733, -0.44825, 0.51321]   # x, y, z, w
+  objects:                          # vision.prompts order (cube, box)
+    - {half: [0.0285, 0.0285, 0.0285], xy: [0.4299, -0.153], yaw: 161.6}
+    - {half: [0.148, 0.0975, 0.0375], xy: [0.4348, 0.0681], yaw: 173.3}
+  camera:                           # where Ziad's head (Aria glasses) was at the start, aimed along its view axis
+    enabled: true
+    pos: [0.129, 0.06, 0.683]
+    target: [0.48, 0.28]
+    hfov_deg: 100           # Aria RGB is a ~110 deg fisheye
+vision:
+  n_points: [200, 300]              # the 500-point training data

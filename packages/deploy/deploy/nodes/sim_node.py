@@ -71,6 +71,7 @@ class SimNode(Node):
         from sim.camera import SimCamera
         self.camera = SimCamera.from_conf(self.conf, self.station.info["z_table"])
         self.camera_msg = "off: points on every surface"
+        self.camera_done = None          # id of the last /sim/camera request handled (/sim/state "camera_done")
         self.touching = set()
         self.off_since = None
         self.start_q = self._start_posture()
@@ -267,31 +268,45 @@ class SimNode(Node):
             self._place_objects()
 
     def on_camera(self, msg):
-        """/sim/camera (the setup window): {"on": bool, "pos": [x, y, z], "target": [x, y], "hfov_deg": f}; on = the
-        object points from that camera, sampled now from what it sees (the tracker's init)."""
+        """/sim/camera (the setup window): {"on": bool, "pos": [x, y, z], "target": [x, y], "hfov_deg": f, "id": any};
+        on = the object points from that camera, sampled now from what it sees (the tracker's init). The previous
+        points stay published until the new sample is in; /sim/state "camera_done" = the id of the last request
+        handled (requests run in order)."""
+        import copy
+
         try:
             g = json.loads(msg.data)
+            cam = None
             if g.get("on"):
-                self.camera.set(g["pos"], g["target"], float(g["hfov_deg"]))
+                cam = copy.copy(self.camera)             # a new camera: the current one keeps serving meanwhile
+                cam.set(g["pos"], g["target"], float(g["hfov_deg"]))
         except Exception as e:
             self.get_logger().error(f"/sim/camera: {e!r}")
             return
-        with self.lock:
-            self.station.set_camera(self.camera if g.get("on") else None)
-        if g.get("on"):
-            self.sample_camera()
-        else:
+        if cam is None:
+            with self.lock:
+                self.station.set_camera(None)
             self.camera_msg = "off: points on every surface"
+        else:
+            self.sample_camera(cam)
+        self.camera_done = g.get("id")
 
-    def sample_camera(self):
-        """Sample the camera's slots from a copy of the scene (0.7 s of ray casting, outside the physics lock)."""
+    def sample_camera(self, cam=None):
+        """Sample the slots of cam (default: the camera in use; none when it is off) from a copy of the scene, outside
+        the physics lock (~0.7 s of ray casting at 960 x 540), then install camera and slots together: the points
+        published meanwhile are the previous camera's, so they never go empty (the policy would refuse to start)."""
         import copy
 
         with self.lock:
-            if self.station.camera is None:
+            cam = cam or self.station.camera
+            if cam is None:
                 return
             d = copy.copy(self.station.d)
-        rep = self.station.sample_camera(d=d)
+        slots = self.station.sample_slots(cam, d)
+        with self.lock:
+            self.station.camera, self.station.cam_slots = cam, slots
+        self.camera = cam
+        rep = slots.report
         self.camera_msg = (f"at {np.round(self.camera.pos, 2).tolist()}, aim {np.round(self.camera.target[:2], 2).tolist()}, "
                            f"FOV {self.camera.hfov:.0f} deg: " +
                            ", ".join(f"{(self.obj_names + ['?'] * 2)[k]} {o['sampled']}/{o['slots']} slots"
@@ -331,7 +346,21 @@ class SimNode(Node):
                 "default_palm": list(sc.get("palm_start", [0.50, 0.0, 0.30])),
                 "default_rpy": list(sc.get("palm_start_rpy", [0.0, 0.0, 0.0])),
                 "table": {"size": list(mc["table"]["size"]), "center": list(mc["table"]["center"])},
-                "halves": [list(o["half"][:2]) for o in mc["objects"]], "chunk": self._chunk_presets()}
+                "halves": [list(o["half"][:2]) for o in mc["objects"]], "chunk": self._chunk_presets(),
+                "demos": self._demo_layouts()}
+
+    def _demo_layouts(self):
+        """For the window's map: the training demos' starts (sim.demo_layouts, a JSON of config/demo_layouts/), each
+        with the palm orientation as the window's roll/pitch/yaw. [] when unset."""
+        from imitate_common.transforms import quat_to_matrix
+
+        path = (self.conf.get("sim") or {}).get("demo_layouts")
+        if not path:
+            return []
+        demos = json.loads(cfg.resolve(path).read_text())["episodes"]
+        for e in demos:
+            e["palm_rpy"] = palm_rpy(quat_to_matrix(e["palm_start_quat"]))
+        return demos
 
     def _chunk_presets(self):
         """For the window's chunk controls: the policy's current settings and the presets (config/sim_chunk_*.yaml)."""
@@ -411,7 +440,8 @@ class SimNode(Node):
             seen = (", seen now: " + ", ".join(f"{int(np.isfinite(pts.xyz[pts.obj_id == k]).all(1).sum())}"
                                                for k in range(len(st.obj_bodies)))) if pts is not None else ""
             state = {"t": round(st.t, 2), "reflex": st.reflex, "hand_torque": self.hand_on, "setup": self.setup_msg,
-                     "camera": self.camera_msg + seen,
+                     "camera": self.camera_msg + seen, "camera_done": self.camera_done,
+                     "objects": [[round(float(v), 4) for v in p] for p, _ in st.object_poses()],   # true centres
                      "contacts": sorted({f"{a} / {b}" for a, b in st.contacts}),
                      "self_contacts": sorted({f"{a} / {b}" for a, b in st.self_contacts})}
         if state["reflex"] and (self.last_state or {}).get("reflex") != state["reflex"]:

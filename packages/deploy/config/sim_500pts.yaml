@@ -1,0 +1,5 @@
+# Models trained on the 500-point data (cube 200 + tray 300, imitate-il data/500-points, Dec 8): the sim samples the
+# same slots per object, so the policy's 500 at Start are all of them in the training proportions. Last in
+# IMITATE_DEPLOY_OVERRIDES, after sim_ours.yaml / sim_aina.yaml.
+vision:
+  n_points: [200, 300]

@@ -1,0 +1,33 @@
+# The Dec 9 trainings in the sim (pixi run -e sim-policy sim-dec9-*), on top of config/sim.yaml and the model's
+# config/sim_ours.yaml or sim_aina.yaml. Data: RWR-Imitate/Rubiks-Pick-and-Place @ 4c4fa7e, the 51 Aria demos
+# aligned by align.py to the in-scene reference rubiks_insc_dec8_1, robot frame of cams_dec08_1. Checkpoints (the
+# runs' best by validation, from the cluster's il_runs/dec9_newref/runs/) in packages/policy/policies/dec9_newref/.
+cameras:
+  calibration: config/cameras/calib_dec08_1.json   # the dataset's robot frame (table height) and the in-scene demos'
+                                                   # cameras: the presets Back OAK (oak) / Side OAK (oak_1)
+  width: 960                        # 4:3 like the in-scene recording (record_cams.py, 1344 x 1008; same K up to scale,
+  height: 720                       # so the sim camera sees what it saw) at half its pixels: each re-sample ray casts
+                                    # the image (5.5 s at 1344 x 1008). Only the sim camera reads this in the sim
+arm:
+  # the demos start with the flange at x ~0.20 (the human hand began close to the robot); station.yaml's x from 0.25
+  # clipped every command from the first tick. x from 0.07 as on the debug branch's station.yaml (2026-12-06)
+  workspace: {x: [0.07, 0.75], y: [-0.40, 0.40], z: [0.05, 0.60]}
+sim:
+  demo_layouts: config/demo_layouts/rubiks_dec9.json   # the 51 demos' starts on the setup window's map
+  camera:
+    enabled: true
+    preset: oak_1                   # the camera the in-scene demos were recorded with (Side OAK)
+  # start: validation episode 4 (Ziad_5, held out in training), as in config/demo_layouts/rubiks_dec9.json
+  palm_start: [0.2918, -0.2139, 0.244]
+  palm_start_quat: [-0.41683, 0.60165, -0.4148, 0.54056]   # x, y, z, w
+  palm_start_rpy: [17.8, 4.1, -2.8]                        # the same (the window's Default arm)
+  objects:                          # vision.prompts order (cube, box)
+    - {xy: [0.5119, -0.0934], yaw: -91.0}
+    - {xy: [0.4745, 0.1292], yaw: -1.1}
+policy:
+  # whole 3 s plans: from the 5 held-out starts (packages/sim/experiments/eval_starts.py, dec9_raw_ours, 2026-12-09)
+  # replanning every 5 steps drifted to the workspace edge in 4 of 5, every 15 steps (3x slower) in 2 of 5, whole
+  # plans headed for the cube in 5 of 5 (none grasped it yet)
+  chunk: {execute_steps: 30, anchor_steps: 5, crossfade_steps: 0, slowdown: 1.0}
+vision:
+  n_points: [200, 300]              # the 500-point training data (cube 200 + tray 300)

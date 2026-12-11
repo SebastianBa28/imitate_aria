@@ -531,11 +531,15 @@ class SimStation:
     def sample_camera(self, d=None, seed=0):
         """The tracker's init: slots sampled from what the camera sees now (d: a copy of self.d, to sample outside a
         lock). Returns the report ({"objects": [{"slots", "sampled", "mask_px"}, ...]})."""
+        self.cam_slots = self.sample_slots(self.camera, d, seed)
+        return self.cam_slots.report
+
+    def sample_slots(self, cam, d=None, seed=0):
+        """Slots that SimCamera cam would sample now, without installing them: the caller swaps camera and slots in
+        together (set_camera + cam_slots), so the published points never go empty while a sample is computed."""
         vc = self.conf.get("vision") or {}
-        slots = self.camera.sample(self.m, self.d if d is None else d, self.obj_bodies, self.n_points, seed,
-                                   vc.get("queries"), int(vc.get("lift_radius_px", 4)))
-        self.cam_slots = slots
-        return slots.report
+        return cam.sample(self.m, self.d if d is None else d, self.obj_bodies, self.n_points, seed,
+                          vc.get("queries"), int(vc.get("lift_radius_px", 4)))
 
     def camera_points(self):
         """The camera's slots now: each one moved with its object, NaN when unsampled or not seen (see camera.py)."""

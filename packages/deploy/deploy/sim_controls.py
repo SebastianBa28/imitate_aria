@@ -14,6 +14,9 @@ triangle's centre + roll/pitch/yaw), then run the policy from there.
   calibrated OAKs. Sent to sim_node (/sim/camera, JSON), which samples the points again, as the tracker's init does:
   after a change, after an object moved, and at Run policy. The MuJoCo viewer draws the camera, its view and the
   points.
+- Demo starts (sim.demo_layouts, config/demo_layouts/*.json): every training demo's start drawn faintly on the map
+  (tray, cube, palm); pick one to highlight it, Load demo start puts the cube, the tray and the arm (Move arm) where
+  that demo started.
 - Run policy = (camera sample,) Reset, chunk settings, Live, Start on policy_node; Stop stops it.
 The window is its own process (Tk next to the MuJoCo viewer in one process segfaults X11).
 
@@ -84,14 +87,32 @@ def window(initial):
     halves = initial["halves"]
     (tw, th), (tcx, tcy) = initial["table"]["size"], initial["table"]["center"]
 
-    root = tk.Tk()
-    root.title("Sim setup: objects, arm start, run the policy")
+    window = tk.Tk()
+    window.title("Sim setup: objects, arm start, run the policy")
+    # everything sits in a scrollable frame: the window is taller than a laptop screen
+    view = tk.Canvas(window, highlightthickness=0)
+    bar_y = tk.Scrollbar(window, orient="vertical", command=view.yview)
+    view.configure(yscrollcommand=bar_y.set)
+    bar_y.pack(side="right", fill="y")
+    view.pack(side="left", fill="both", expand=True)
+    root = tk.Frame(view)
+    view.create_window((0, 0), window=root, anchor="nw")
+    root.bind("<Configure>", lambda e: (view.configure(scrollregion=view.bbox("all"), width=root.winfo_reqwidth()),
+                                        window.geometry(f"{root.winfo_reqwidth() + 20}x"
+                                                        f"{min(root.winfo_reqheight(), window.winfo_screenheight() - 80)}")))
+
+    def scroll(e, step):                                  # mouse wheel scrolls, except over the map (it turns objects)
+        if e.widget is not canvas:
+            view.yview_scroll(step, "units")
+    window.bind_all("<Button-4>", lambda e: scroll(e, -3), add="+")
+    window.bind_all("<Button-5>", lambda e: scroll(e, 3), add="+")
+    window.bind_all("<MouseWheel>", lambda e: scroll(e, -3 if e.delta > 0 else 3), add="+")
 
     # --- map: x forward = up, y + = left; the robot base at the bottom ------------------------------------------
     S, PAD = 520.0, 20                                    # px per m
     W, H = int(th * S) + 2 * PAD, int((tcx + tw / 2 + 0.08) * S) + 2 * PAD
     canvas = tk.Canvas(root, width=W, height=H, bg="#2b2b2b", highlightthickness=0)
-    canvas.grid(row=0, column=0, rowspan=40, padx=8, pady=8)
+    canvas.grid(row=1, column=0, rowspan=40, padx=8, pady=8)
 
     def to_px(x, y):
         return PAD + (tcy + th / 2 - y) * S, H - PAD - (x + 0.08) * S
@@ -107,12 +128,16 @@ def window(initial):
     cam_on = tk.IntVar(value=int(cam["on"]))
     CAM_KEYS = ("cx", "cy", "cz", "ax", "ay", "fov")
     pending = {"camera": None}
+    demos = initial.get("demos") or []                    # the training demos' starts (sim.demo_layouts)
+    show_demos = tk.IntVar(value=int(bool(demos)))
+    demo_sel = {"i": None}
 
     def cam_params():
         return [float(sliders[k].get()) for k in CAM_KEYS]
 
-    def send_camera(delay_ms=400):
-        """/sim/camera once the camera or the objects stop changing (each send samples the points again, ~0.7 s)."""
+    def send_camera(delay_ms=400, tag=None):
+        """/sim/camera once the camera or the objects stop changing (each send samples the points again, ~0.7 s at
+        960 x 540). tag: comes back as /sim/state "camera_done" once that request is handled."""
         if pending["camera"] is not None:
             root.after_cancel(pending["camera"])
 
@@ -120,7 +145,7 @@ def window(initial):
             pending["camera"] = None
             c = cam_params()
             camera_pub.publish(String(data=json.dumps({"on": bool(cam_on.get()), "pos": c[:3], "target": c[3:5],
-                                                       "hfov_deg": c[5]})))
+                                                       "hfov_deg": c[5], "id": tag})))
         pending["camera"] = root.after(delay_ms, go)
 
     def send_objects(force=False):
@@ -139,6 +164,19 @@ def window(initial):
         u, v = to_px(0, 0)
         canvas.create_oval(u - 14, v - 14, u + 14, v + 14, fill="#999", outline="")
         canvas.create_text(u, v + 22, text="robot", fill="#ccc")
+        if show_demos.get():                               # the demos' starts, faint; the selected one bright
+            for i, e in enumerate(demos):
+                hi = i == demo_sel["i"]
+                for k, key, faint, bright in ((1, "tray", "#8a7350", "#ffe0a0"), (0, "cube", "#9a4a4a", "#ff9090")):
+                    pts = [c for p in _corners(*e[key]["xy"], e[key]["yaw"], halves[k]) for c in to_px(*p)]
+                    canvas.create_polygon(*pts, fill="", outline=bright if hi else faint, width=3 if hi else 1,
+                                          dash=() if hi else (3, 3))
+                u, v = to_px(*e["palm_start"][:2])
+                r = 6 if hi else 3
+                canvas.create_oval(u - r, v - r, u + r, v + r, fill="#9df" if hi else "#3f6f8f", outline="")
+            canvas.create_text(PAD + 4, PAD + 4, anchor="nw", fill="#ddd",
+                               text=f"{len(demos)} demo starts: tray, cube (dashed), palm (dot)" +
+                                    ("" if demo_sel["i"] is None else f"; bright = ep {demos[demo_sel['i']]['episode']}"))
         for k in (1, 0):                                   # tray below the cube
             pts = [c for p in _corners(*objs[k], halves[k]) for c in to_px(*p)]
             canvas.create_polygon(*pts, fill=COLOURS[k], outline="black", width=2 if k else 1)
@@ -329,21 +367,66 @@ def window(initial):
 
     def run():
         steps = (lambda: send("reset"), send_chunk, lambda: send("live"), lambda: send("start"))
-        wait = 0
-        if cam_on.get():                      # the tracker's init: sample from what the camera sees now
-            send_camera(0)
-            wait = 1500
-        for i, f in enumerate(steps):
-            root.after(wait + 300 * i, f)
 
-    bar = tk.Frame(root)
-    bar.grid(row=row[0], column=1, columnspan=2, pady=8)
+        def go():
+            for i, f in enumerate(steps):
+                root.after(300 * i, f)
+
+        if not cam_on.get():
+            go()
+            return
+        # the tracker's init: sample from what the camera sees now (seconds of ray casting), after any sample asked
+        # for just before (an object or the camera moved, Load demo start): start once sim_node reports this request
+        # done, so the policy starts on the points of the scene as it is now (sim_node keeps the previous ones
+        # published meanwhile)
+        tag = f"run {time.monotonic():.3f}"
+        send_camera(0, tag)
+        t0 = time.monotonic()
+
+        def wait_sample():
+            if state["sim"].get("camera_done") == tag or time.monotonic() - t0 > 20.0:
+                go()
+            else:
+                root.after(100, wait_sample)
+        root.after(100, wait_sample)
+
+    def select_demo(i):
+        demo_sel["i"] = i
+        draw()
+
+    def load_demo():
+        """The selected demo's start: the cube and tray where they were, the arm holding the palm where the hand was."""
+        if demo_sel["i"] is None:
+            select_demo(0)
+        e = demos[demo_sel["i"]]
+        for k, key in ((0, "cube"), (1, "tray")):
+            objs[k] = [*map(float, e[key]["xy"]), float(e[key]["yaw"])]
+            set_sliders([(f"o{k}x", objs[k][0]), (f"o{k}y", objs[k][1]), (f"o{k}yaw", objs[k][2])])
+        set_sliders(list(zip(("px", "py", "pz", "roll", "pitch", "yaw"), [*e["palm_start"], *e["palm_rpy"]])))
+        send_objects(force=True)
+        if cam_on.get():
+            send_camera()
+        draw()
+        move_arm()
+
+    top = tk.Frame(root)
+    top.grid(row=0, column=0, pady=8)   # above the map: always on screen
+    bar = tk.Frame(top)
+    bar.pack()
     tk.Button(bar, text="Move arm", command=move_arm).pack(side="left", padx=3)
     tk.Button(bar, text="Default arm", command=default_arm).pack(side="left", padx=3)
     tk.Button(bar, text="Run policy", command=run, bg="#3a7").pack(side="left", padx=3)
     tk.Button(bar, text="Stop", command=lambda: send("stop"), bg="#c55").pack(side="left", padx=3)
+    if demos:
+        dbar = tk.Frame(top)
+        dbar.pack(pady=(4, 0))
+        tk.Checkbutton(dbar, text="demo starts", variable=show_demos, command=draw).pack(side="left")
+        names = [f"ep {e['episode']}" + (" (val)" if e.get("val") else "") for e in demos]
+        choice = tk.StringVar(value="pick a demo")
+        tk.OptionMenu(dbar, choice, *names, command=lambda n: select_demo(names.index(n))).pack(side="left", padx=3)
+        tk.Button(dbar, text="Load demo start", command=load_demo).pack(side="left", padx=3)
     label = tk.Label(root, font=("monospace", 9), justify="left", wraplength=420)
-    label.grid(row=row[0] + 1, column=1, columnspan=2, sticky="w", pady=(0, 8))
+    label.grid(row=41, column=0, sticky="nw", padx=8, pady=(0, 8))
 
     def grasp_line(m):
         """The scripted grasp (grasp:=true) from the policy metrics, while the policy runs."""
