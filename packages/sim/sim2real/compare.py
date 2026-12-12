@@ -202,10 +202,113 @@ def grid_test(R, S, names, rows):
     rows.append(("robot reflexes during the run", float(n_reflex), 0.0, None, None, n_reflex == 0, "count"))
 
 
-def touch_test(R, S, names, rows, plan_notes):
-    """Contact onset per spot: the first time the vertical contact force exceeds 2 N above its value at the start of
-    the descent (robot: the Franka's o_f_ext estimate; sim: contact forces), as the commanded fingertip height above
-    the calibrated table there. The plan descends at 3 mm/s from +10 mm to -4 mm."""
+class PadKinematics:
+    """The lowest vertex of the index fingertip pad (base z) at measured arm + hand joints, with the sim's model.
+    Needs IMITATE_DEPLOY_CONFIG / IMITATE_DEPLOY_OVERRIDES as for sim_run.py (the sim's table comes from them)."""
+
+    def __init__(self):
+        import mujoco
+        sys.path[:0] = [str(HERE.parents[1] / p) for p in ("common", "deploy", "sim")] + [str(HERE)]
+        from sim_run import make_station
+        from imitate_common import contract
+        self.mj = mujoco
+        self.st = make_station()
+        m = self.st.m
+        self.d = mujoco.MjData(m)
+        self.arm_qadr = [m.joint(n).qposadr[0] for n in contract.ARM_JOINT_NAMES]
+        self.geoms = [g for g in range(m.ngeom) if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH
+                      and m.body(m.geom_bodyid[g]).name.startswith("index_fingertip")]
+
+    def pad_z(self, q_arm, q_hand):
+        m, d = self.st.m, self.d
+        d.qpos[:] = self.st.d.qpos
+        d.qpos[self.arm_qadr] = q_arm
+        d.qpos[self.st.hand_qadr] = q_hand
+        self.mj.mj_kinematics(m, d)
+        z = np.inf
+        for g in self.geoms:
+            mid = m.geom_dataid[g]
+            v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid] + m.mesh_vertnum[mid]]
+            z = min(z, float((v @ d.geom_xmat[g].reshape(3, 3).T + d.geom_xpos[g])[:, 2].min()))
+        return z
+
+    def sim_table_z(self, x, y):
+        """The sim's table top at (x, y) (after a table fit this differs from the calibrated plane)."""
+        g = self.st.m.geom("table").id
+        Rg = self.st.d.geom_xmat[g].reshape(3, 3)
+        n, top = Rg[:, 2], self.st.d.geom_xpos[g] + self.st.m.geom_size[g][2] * Rg[:, 2]
+        return float(top[2] - (n[0] * (x - top[0]) + n[1] * (y - top[1])) / n[2])
+
+
+def _seg_times(L, names, trial, seg):
+    m = L["trial"] == trial
+    tt, sg = L["t_tick"][m], L["seg"][m]
+    k = [i for i, n in enumerate(names) if n == seg]
+    return tt[np.isin(sg, k)]
+
+
+def _median_in(L, key, tkey, a, b):
+    k = (L[tkey] >= a) & (L[tkey] <= b)
+    return np.median(L[key][k], 0) if k.any() else None
+
+
+def touch_test(R, S, names, rows, plan_notes, observed=None):
+    """Per spot, at the end of the 2 s press (last 0.6 s), geometric (the Franka's force estimate is useless for this
+    light contact: HANDOVER finding 2):
+      pad height   the index pad's lowest vertex above the calibrated table, from the measured arm + hand joints
+                   (robot and sim through the same kinematics: gap = how differently the arm/finger settled)
+      contact      robot: what the user saw (touch_observed.json next to the log); sim: index-table contact in the
+                   press. Pass = same answer.
+      sim force    the sim's contact force in the press (robot: not measurable)
+    """
+    try:
+        kin = PadKinematics()
+    except Exception as e:                     # no mujoco / station config: skip the geometric part
+        rows.append(("touch: pad kinematics unavailable", None, None, None, None, None, repr(e)[:80]))
+        return
+    spots = {s.get("trial", k): s for k, s in enumerate(plan_notes.get("touch_spots", []))}
+    obs = (observed or {}).get("touched")
+    agree = []
+    for trial in sorted(set(R["trial"][R["trial"] >= 0])):
+        sp = spots.get(int(trial), {})
+        x, y = sp.get("spot", [np.nan, np.nan])
+        z_cal = sp.get("table_z", np.nan)
+        res = []
+        for L in (R, S):
+            pr = _seg_times(L, names, trial, "press")
+            if not len(pr):
+                res.append(None)
+                continue
+            a, b = pr[-1] - 0.6, pr[-1] + 0.1
+            qa, qh = _median_in(L, "arm_q", "t_arm_q", a, b), _median_in(L, "hand_q", "t_hand", a, b)
+            res.append(None if qa is None or qh is None else (kin.pad_z(qa, qh) - z_cal) * 1e3)
+        if None in res:
+            continue
+        rows.append((f"touch spot {int(trial) + 1} [{x:.2f}, {y:+.2f}]: pad above calibrated table at press",
+                     res[0], res[1], abs(res[0] - res[1]), 3.0, bool(abs(res[0] - res[1]) <= 3.0), "mm"))
+        # sim contact + force over the press
+        pr = _seg_times(S, names, trial, "press")
+        m = (S["t_hand"] >= pr[0]) & (S["t_hand"] <= pr[-1] + 0.1)
+        c_sim = bool(any("index" in c and "table" in c for c in S["contacts"][m])) if "contacts" in S else None
+        f_sim = float(np.median(S["o_f_ext"][m & (S["t_hand"] >= pr[-1] - 0.6), 2])) if "o_f_ext" in S else np.nan
+        c_real = bool(obs[int(trial)]) if obs is not None and int(trial) < len(obs) else None
+        ok = None if c_real is None or c_sim is None else (c_real == c_sim)
+        if ok is not None:
+            agree.append(ok)
+        rows.append((f"touch spot {int(trial) + 1}: contact (robot: observed)",
+                     None if c_real is None else float(c_real), None if c_sim is None else float(c_sim), None, None,
+                     ok, f"1 = touched; sim table here {(kin.sim_table_z(x, y) - z_cal) * 1e3:+.1f} mm vs calibrated; "
+                         f"sim force {f_sim:.1f} N"))
+    if agree:
+        rows.append(("touch: contact agrees (spots)", None, None, float(sum(agree)), float(len(agree)),
+                     all(agree), "count"))
+
+
+def touch_test_force(R, S, names, rows, plan_notes):
+    """(Old metric, kept for reference: unreliable on the robot, see touch_test.) Contact onset per spot: the first
+    time the vertical contact force exceeds 2 N above its value at the start of the descent (robot: the Franka's
+    o_f_ext estimate; sim: contact forces), as the commanded fingertip height above the calibrated table there. The
+    plan descends at 3 mm/s from +10 mm to -4 mm."""
     spots = {s.get("trial", k): s for k, s in enumerate(plan_notes.get("touch_spots", []))}
     for trial in sorted(set(R["trial"][R["trial"] >= 0])):
         res = []
@@ -286,10 +389,12 @@ def main():
     notes = json.loads(str(P["notes"]))
     out = Path(a.out or Path(a.real).with_name(f"report_{Path(a.real).stem}"))
     out.mkdir(parents=True, exist_ok=True)
+    obs_file = Path(a.real).with_name(f"{test}_observed.json")
+    observed = json.loads(obs_file.read_text()) if obs_file.exists() else None
     rows, figs = [], {}
     common(R, S, rows, figs)
     {"hand": lambda: hand_test(R, S, names, rows), "grid": lambda: grid_test(R, S, names, rows),
-     "touch": lambda: touch_test(R, S, names, rows, notes)}.get(test, lambda: None)()
+     "touch": lambda: touch_test(R, S, names, rows, notes, observed)}.get(test, lambda: None)()
     plots(figs, out)
 
     def f(v):

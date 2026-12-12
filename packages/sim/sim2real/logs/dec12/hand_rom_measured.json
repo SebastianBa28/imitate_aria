@@ -1,0 +1,313 @@
+{
+ "source": "hand test 2026-12-11, last 0.5 s of each ROM-end hold (robot); blocked = current at the limit (>= 900 mA) and > 1.5 deg short of the command",
+ "rom_deg": {
+  "wrist": [
+   -49.0,
+   34.9
+  ],
+  "thumb_cmc": [
+   -42.2,
+   30.2
+  ],
+  "thumb_abd": [
+   -15.6,
+   52.8
+  ],
+  "thumb_mcp": [
+   -21.9,
+   83.0
+  ],
+  "thumb_dip": [
+   -13.2,
+   104.1
+  ],
+  "index_abd": [
+   -20.2,
+   28.8
+  ],
+  "index_mcp": [
+   -21.3,
+   97.1
+  ],
+  "index_pip": [
+   -11.0,
+   103.3
+  ],
+  "middle_abd": [
+   -7.8,
+   6.0
+  ],
+  "middle_mcp": [
+   -20.9,
+   97.4
+  ],
+  "middle_pip": [
+   -11.6,
+   103.1
+  ],
+  "ring_abd": [
+   -3.2,
+   9.5
+  ],
+  "ring_mcp": [
+   -20.6,
+   96.3
+  ],
+  "ring_pip": [
+   -11.7,
+   104.7
+  ],
+  "pinky_abd": [
+   -27.0,
+   27.0
+  ],
+  "pinky_mcp": [
+   -21.6,
+   98.2
+  ],
+  "pinky_pip": [
+   -12.7,
+   102.5
+  ]
+ },
+ "ends": {
+  "wrist": [
+   {
+    "cmd": -55.5,
+    "got": -49.0,
+    "current_mA": -956,
+    "blocked": true
+   },
+   {
+    "cmd": 36.0,
+    "got": 34.9,
+    "current_mA": 1001,
+    "blocked": false
+   }
+  ],
+  "thumb_cmc": [
+   {
+    "cmd": -44.0,
+    "got": -42.2,
+    "current_mA": -156,
+    "blocked": false
+   },
+   {
+    "cmd": 32.0,
+    "got": 30.2,
+    "current_mA": 546,
+    "blocked": false
+   }
+  ],
+  "thumb_abd": [
+   {
+    "cmd": -17.0,
+    "got": -15.6,
+    "current_mA": -62,
+    "blocked": false
+   },
+   {
+    "cmd": 54.0,
+    "got": 52.8,
+    "current_mA": 384,
+    "blocked": false
+   }
+  ],
+  "thumb_mcp": [
+   {
+    "cmd": -24.0,
+    "got": -21.9,
+    "current_mA": -332,
+    "blocked": false
+   },
+   {
+    "cmd": 99.0,
+    "got": 83.0,
+    "current_mA": 975,
+    "blocked": true
+   }
+  ],
+  "thumb_dip": [
+   {
+    "cmd": -14.0,
+    "got": -13.2,
+    "current_mA": 52,
+    "blocked": false
+   },
+   {
+    "cmd": 106.0,
+    "got": 104.1,
+    "current_mA": 559,
+    "blocked": false
+   }
+  ],
+  "index_abd": [
+   {
+    "cmd": -24.0,
+    "got": -20.2,
+    "current_mA": -796,
+    "blocked": false
+   },
+   {
+    "cmd": 29.0,
+    "got": 28.8,
+    "current_mA": 156,
+    "blocked": false
+   }
+  ],
+  "index_mcp": [
+   {
+    "cmd": -24.0,
+    "got": -21.3,
+    "current_mA": -514,
+    "blocked": false
+   },
+   {
+    "cmd": 99.0,
+    "got": 97.1,
+    "current_mA": 618,
+    "blocked": false
+   }
+  ],
+  "index_pip": [
+   {
+    "cmd": -14.0,
+    "got": -11.0,
+    "current_mA": -439,
+    "blocked": false
+   },
+   {
+    "cmd": 106.0,
+    "got": 103.3,
+    "current_mA": 663,
+    "blocked": false
+   }
+  ],
+  "middle_abd": [
+   {
+    "cmd": -26.0,
+    "got": -7.8,
+    "current_mA": -982,
+    "blocked": true
+   },
+   {
+    "cmd": 26.0,
+    "got": 6.0,
+    "current_mA": 982,
+    "blocked": true
+   }
+  ],
+  "middle_mcp": [
+   {
+    "cmd": -24.0,
+    "got": -20.9,
+    "current_mA": -618,
+    "blocked": false
+   },
+   {
+    "cmd": 99.0,
+    "got": 97.4,
+    "current_mA": 572,
+    "blocked": false
+   }
+  ],
+  "middle_pip": [
+   {
+    "cmd": -14.0,
+    "got": -11.6,
+    "current_mA": -208,
+    "blocked": false
+   },
+   {
+    "cmd": 106.0,
+    "got": 103.1,
+    "current_mA": 728,
+    "blocked": false
+   }
+  ],
+  "ring_abd": [
+   {
+    "cmd": -26.0,
+    "got": -3.2,
+    "current_mA": -962,
+    "blocked": true
+   },
+   {
+    "cmd": 26.0,
+    "got": 9.5,
+    "current_mA": 946,
+    "blocked": true
+   }
+  ],
+  "ring_mcp": [
+   {
+    "cmd": -24.0,
+    "got": -20.6,
+    "current_mA": -988,
+    "blocked": true
+   },
+   {
+    "cmd": 99.0,
+    "got": 96.3,
+    "current_mA": 507,
+    "blocked": false
+   }
+  ],
+  "ring_pip": [
+   {
+    "cmd": -14.0,
+    "got": -11.7,
+    "current_mA": -228,
+    "blocked": false
+   },
+   {
+    "cmd": 106.0,
+    "got": 104.7,
+    "current_mA": 384,
+    "blocked": false
+   }
+  ],
+  "pinky_abd": [
+   {
+    "cmd": -29.0,
+    "got": -27.0,
+    "current_mA": -585,
+    "blocked": false
+   },
+   {
+    "cmd": 29.0,
+    "got": 27.0,
+    "current_mA": 195,
+    "blocked": false
+   }
+  ],
+  "pinky_mcp": [
+   {
+    "cmd": -24.0,
+    "got": -21.6,
+    "current_mA": -806,
+    "blocked": false
+   },
+   {
+    "cmd": 99.0,
+    "got": 98.2,
+    "current_mA": 240,
+    "blocked": false
+   }
+  ],
+  "pinky_pip": [
+   {
+    "cmd": -14.0,
+    "got": -12.7,
+    "current_mA": -370,
+    "blocked": false
+   },
+   {
+    "cmd": 106.0,
+    "got": 102.5,
+    "current_mA": 523,
+    "blocked": false
+   }
+  ]
+ }
+}

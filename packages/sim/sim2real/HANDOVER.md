@@ -201,3 +201,28 @@ offline:
   clearance outside intended contact.
 - Object meshes (FoundationPose): origin at the bottom face centre; cube 57.5 mm, tray 295 x 195 x 75 mm (4 mm walls).
   Masses unknown (no scale): cube 90 g, tray 250 g assumed.
+
+## Progress 2026-12-12 (offline, sim side)
+
+Reports: `logs/dec12/reports/{before,after_arm,after_hand}/SUMMARY.md` (before/after tables, what is still not
+modelled). Sim replay logs (`*_sim.npz`) are not committed: regenerate with `sim_run.py replay`.
+
+- Fixes in the tools: `sim_run.py replay` clears the table when the log has no tracked objects (the default cube sat
+  where touch spot 4 pressed); `compare.py`'s touch metric is geometric (pad height from the measured joints +
+  `touch_observed.json`), the Franka-force version kept as `touch_test_force`.
+- **Table** (`touch_depth.py`): the touch pattern (spots 1, 4 touch; 2, 3, 5, 6 miss) is the arm, not a tilted table.
+  The real arm ends up rolled +-6 deg about x depending on the previous sideways move (friction hysteresis), which
+  moves the index pad +-4.5 mm. Real gaps from the depth snapshots, anchored on the touched spots: 0, 8.4, 3.6, 0, 8.6,
+  8.9 mm; the table is a flat 3.5 mm below the calibrated plane (rms 0.9 mm) -> `sim.table.offset_m: -0.0035`.
+  Through the cameras the model's pad sits ~9.4 mm below the real one (hand-eye or hand-model chain): not resolved.
+- **Arm** (`fit_arm.py` -> `sim/real_arm_params_dec12.json`, selected by `sim.arm_params`; Dec 10 file kept): refit on
+  the grid's even windows + touch run 1, new constant flange torque term. Grid settled gap 7.0 -> 4.4 mm median,
+  rotation 2.2 -> 0.8 deg; touch contact agrees at 5/6 spots (was 2/6). Open: the constant part of the real arm's
+  error (touch: x -8..-11 mm, z +2.5..+5 at every spot, independent of direction) is only partly captured; suspected
+  payload (EE load) configuration on the controller. Holding at home got worse (2.8 -> 4.8 mm).
+- **Hand** (`fit_hand.py`, `hand_rom_measured.json`): `sim.hand.delay_s` 0.05, per-joint `sim.hand.joints` kp/kv,
+  `sim.hand.stops_deg` for the 5 joints blocked at the current limit (middle/ring abd, thumb_mcp, wrist lower,
+  ring_mcp lower). Hand test 64 -> 90 / 102 checks. Open: in a fist the index is blocked by the thumb (mcp 64 vs 90)
+  and the sim has no contacts inside the hand.
+- Next: steps 4 (joint signs), 5 (kin camera check; also separates the hand-eye vs hand-model part of the 9 mm), 6
+  (contact, finger collision shapes, grasp).

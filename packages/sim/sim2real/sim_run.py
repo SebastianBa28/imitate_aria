@@ -252,6 +252,8 @@ def replay(st, R, video=None):
         c = R["cube_pose"][0]
         from s2r_common import quat_to_mat, yaw_mod
         _place_cube(st, c[0], c[1], yaw_mod(quat_to_mat(c[3:]), ref=0.0))
+    else:
+        clear_table(st)              # no tracked objects in the log: the robot's table was empty (as in run_plan)
     st.command_hand(R["hand_q"][0])
     log = Logger(st)
     rec = _Video(st, video) if video else None

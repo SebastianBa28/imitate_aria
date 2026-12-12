@@ -61,6 +61,9 @@ class RealArmController:
         self.kp = np.r_[p["kp_pos"], p["kp_rot"]]
         self.kd = 2 * np.r_[[p["zeta_pos"]] * 3, [p["zeta_rot"]] * 3] * np.sqrt(self.kp)
         self.force = np.asarray(p["force_offset"], float)
+        # constant moment on the flange (base frame, N m): e.g. a payload mass/CoM the real controller compensates
+        # wrongly (sim2real fit, Dec 12); absent = 0, as in the Dec 10 fit
+        self.torque = np.asarray(p.get("torque_offset", [0.0, 0.0, 0.0]), float)
 
     def pose(self):
         return self.d.site_xpos[self.site].copy(), self.d.site_xmat[self.site].reshape(3, 3).copy()
@@ -100,6 +103,7 @@ class RealArmController:
         e = np.r_[self.r[:3] - pos, _log(R_ref @ R.T)]
         wrench = self.kp * e + self.kd * (self.rv - J @ dq)
         wrench[:3] += self.force
+        wrench[3:] += self.torque
         # null space: hold the start posture (damped pseudo-inverse of J^T)
         JJ = J @ J.T + 1e-6 * np.eye(6)
         kn = self.p["k_null"]

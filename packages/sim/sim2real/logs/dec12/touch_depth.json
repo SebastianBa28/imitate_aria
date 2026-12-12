@@ -1,0 +1,210 @@
+{
+ "spots": [
+  {
+   "spot": 1,
+   "xy": [
+    0.38,
+    -0.12
+   ],
+   "model_pad_vs_calib_table_mm": -2.745699474365187,
+   "oak": {
+    "n_ring": 69947,
+    "plane_rms_mm": 1.3344315862975569,
+    "n_tip": 316,
+    "n_table_near": 159,
+    "gap_p5_mm": 1.7520901703088343,
+    "gap_p50_mm": 4.527307459602572,
+    "model_pad_above_plane_mm": -7.400643264780237,
+    "plane_vs_calib_table_mm": 5.573161271193905,
+    "plane_tilt_deg": 2.7585199797187303
+   },
+   "oak_1": {
+    "n_ring": 75110,
+    "plane_rms_mm": 1.2280360080989987,
+    "n_tip": 435,
+    "n_table_near": 649,
+    "gap_p5_mm": 1.7344056970026114,
+    "gap_p50_mm": 4.672814783653278,
+    "model_pad_above_plane_mm": -10.983772694687255,
+    "plane_vs_calib_table_mm": 8.346086974318416,
+    "plane_tilt_deg": 0.28170666459157606
+   }
+  },
+  {
+   "spot": 2,
+   "xy": [
+    0.38,
+    0.1
+   ],
+   "model_pad_vs_calib_table_mm": 5.782670675423051,
+   "oak": {
+    "n_ring": 137453,
+    "plane_rms_mm": 1.2565867205752415,
+    "n_tip": 1687,
+    "n_table_near": 1524,
+    "gap_p5_mm": 1.5901509097379696,
+    "gap_p50_mm": 2.6581502344427133,
+    "model_pad_above_plane_mm": -0.5221868159069332,
+    "plane_vs_calib_table_mm": 6.321714011127998,
+    "plane_tilt_deg": 0.5581931181120624
+   },
+   "oak_1": {
+    "n_ring": 36484,
+    "plane_rms_mm": 1.5792781395060498,
+    "n_tip": 1001,
+    "n_table_near": 141,
+    "gap_p5_mm": 1.7747589927646357,
+    "gap_p50_mm": 5.214022783864403,
+    "model_pad_above_plane_mm": -1.5536343183172319,
+    "plane_vs_calib_table_mm": 7.5171449108523065,
+    "plane_tilt_deg": 0.5257779242016548
+   }
+  },
+  {
+   "spot": 3,
+   "xy": [
+    0.46,
+    -0.02
+   ],
+   "model_pad_vs_calib_table_mm": 1.1375509020585712,
+   "oak": {
+    "n_ring": 82689,
+    "plane_rms_mm": 1.3200938808952538,
+    "n_tip": 924,
+    "n_table_near": 328,
+    "gap_p5_mm": 1.8521402259698034,
+    "gap_p50_mm": 4.166857660918122,
+    "model_pad_above_plane_mm": -6.119402160384091,
+    "plane_vs_calib_table_mm": 7.2705613810649,
+    "plane_tilt_deg": 0.06458847939219825
+   },
+   "oak_1": {
+    "n_ring": 64524,
+    "plane_rms_mm": 1.5308408808301155,
+    "n_tip": 1565,
+    "n_table_near": 115,
+    "gap_p5_mm": 1.9012436830225132,
+    "gap_p50_mm": 4.617205918874712,
+    "model_pad_above_plane_mm": -5.610776056877597,
+    "plane_vs_calib_table_mm": 6.5673905739320695,
+    "plane_tilt_deg": 1.0406203298972379
+   }
+  },
+  {
+   "spot": 4,
+   "xy": [
+    0.54,
+    -0.14
+   ],
+   "model_pad_vs_calib_table_mm": -3.6854008810503873,
+   "oak": {
+    "n_ring": 42919,
+    "plane_rms_mm": 1.3691516730652245,
+    "n_tip": 152,
+    "n_table_near": 3,
+    "gap_p5_mm": 2.326162729150196,
+    "gap_p50_mm": 5.331948031706654,
+    "model_pad_above_plane_mm": -10.37660610811364,
+    "plane_vs_calib_table_mm": 7.048871741435651,
+    "plane_tilt_deg": 0.7472939587545133
+   },
+   "oak_1": {
+    "n_ring": 83575,
+    "plane_rms_mm": 1.4056961379952855,
+    "n_tip": 1006,
+    "n_table_near": 2540,
+    "gap_p5_mm": 1.5665486972080562,
+    "gap_p50_mm": 2.767633138386877,
+    "model_pad_above_plane_mm": -8.964519322942898,
+    "plane_vs_calib_table_mm": 5.000953488846123,
+    "plane_tilt_deg": 1.5651135882861476
+   }
+  },
+  {
+   "spot": 5,
+   "xy": [
+    0.54,
+    0.1
+   ],
+   "model_pad_vs_calib_table_mm": 4.438099433526344,
+   "oak": {
+    "n_ring": 98237,
+    "plane_rms_mm": 1.4472050271283288,
+    "n_tip": 1324,
+    "n_table_near": 675,
+    "gap_p5_mm": 1.7265167688269827,
+    "gap_p50_mm": 4.281947024338844,
+    "model_pad_above_plane_mm": -1.7189267412369702,
+    "plane_vs_calib_table_mm": 6.185427703511451,
+    "plane_tilt_deg": 0.7025062078549484
+   },
+   "oak_1": {
+    "n_ring": 48865,
+    "plane_rms_mm": 1.5251877144717985,
+    "n_tip": 801,
+    "n_table_near": 831,
+    "gap_p5_mm": 1.6450759909697465,
+    "gap_p50_mm": 4.890082296762688,
+    "model_pad_above_plane_mm": -0.0045203802606641474,
+    "plane_vs_calib_table_mm": 3.6571320901230813,
+    "plane_tilt_deg": 2.723632575093699
+   }
+  },
+  {
+   "spot": 6,
+   "xy": [
+    0.46,
+    0.2
+   ],
+   "model_pad_vs_calib_table_mm": 3.7472602201911904,
+   "oak": {
+    "n_ring": 123662,
+    "plane_rms_mm": 1.4603294662967155,
+    "n_tip": 3810,
+    "n_table_near": 126,
+    "gap_p5_mm": 2.0954098633672533,
+    "gap_p50_mm": 3.7121126531153292,
+    "model_pad_above_plane_mm": -0.27440055532151897,
+    "plane_vs_calib_table_mm": 4.376476909468678,
+    "plane_tilt_deg": 2.258633203777965
+   },
+   "oak_1": {
+    "n_ring": 35413,
+    "plane_rms_mm": 1.5666761285610908,
+    "n_tip": 717,
+    "n_table_near": 416,
+    "gap_p5_mm": 1.79852982784281,
+    "gap_p50_mm": 7.110528707123698,
+    "model_pad_above_plane_mm": -0.8287967666759655,
+    "plane_vs_calib_table_mm": 4.126505150337901,
+    "plane_tilt_deg": 2.8963544397652377
+   }
+  }
+ ],
+ "fit": {
+  "chain_offset_mm": 9.431385347631007,
+  "real_gap_mm": [
+   0.23917736789726085,
+   8.393474780518925,
+   3.566296239000163,
+   -0.23917736789726263,
+   8.56966178688219,
+   8.879786686632265
+  ],
+  "table_vs_calib_mm": [
+   -2.9848768422624476,
+   -2.610804105095874,
+   -2.428745336941592,
+   -3.4462235131531247,
+   -4.131562353355846,
+   -5.132526466441075
+  ],
+  "table_offset_mm": -3.45578976954166,
+  "table_offset_rms_mm": 0.9361967451483074,
+  "plane_mm_a_bx_cy": [
+   -0.3907587170661501,
+   -6.4706871431104656,
+   -4.425748332234802
+  ]
+ }
+}

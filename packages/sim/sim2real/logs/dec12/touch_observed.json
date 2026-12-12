@@ -1,0 +1,6 @@
+{
+  "source": "the user, watching the touch run on 2026-12-11 (HANDOVER.md finding 1); the same for touch2",
+  "note": "per spot in plan order (trial 0..5): true = the index pad touched the table, false = it stopped ~1 cm above",
+  "touched": [true, false, false, true, false, false],
+  "gap_mm": [0, 10, 10, 0, 10, 10]
+}

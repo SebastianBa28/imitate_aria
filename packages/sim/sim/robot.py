@@ -11,6 +11,9 @@ current-based position mode. Targets are hand.JOINT_NAMES order, rad.
 Observations: what policy_node builds from the topics: hand_q (17,), flange pose (pos, quat (x, y, z, w)) in the base
 frame, ground-truth object points (fixed slots, tracker layout) and the sim time.
 """
+import json
+from collections import deque
+from pathlib import Path
 from dataclasses import dataclass
 
 import mujoco
@@ -203,7 +206,10 @@ class SimStation:
         if self.floating:
             self.arm = None
         elif kind == "real":
-            self.arm = RealArmController(self.m, self.d)
+            # sim.arm_params: another fitted parameter file (relative to sim/), e.g. the Dec 12 sim2real fit
+            pfile = self.info["sim_conf"].get("arm_params") or (conf.get("sim") or {}).get("arm_params")
+            params = json.loads((Path(__file__).parent / pfile).read_text()) if pfile else None
+            self.arm = RealArmController(self.m, self.d, params)
         else:
             self.arm = CartesianImpedance(self.m, self.d, gains=gains)
         self.arm_joints = None if self.floating else JointImpedance(self.m, self.d)
@@ -312,6 +318,7 @@ class SimStation:
         q_hand = hand.NEUTRAL_RAD if hand_q is None else np.asarray(hand_q, dtype=np.float64)
         self.d.qpos[self.hand_qadr] = q_hand
         self.d.ctrl[self.hand_acts] = q_hand
+        self._hand_queue = deque()
         mujoco.mj_forward(self.m, self.d)
         if not self.floating:
             self.arm.reset()
@@ -349,10 +356,24 @@ class SimStation:
         self.arm_mode = "joint"
 
     def command_hand(self, q):
-        self.d.ctrl[self.hand_acts] = hand.clamp_rad(q)
+        q = hand.clamp_rad(q)
+        delay = float((self.info["sim_conf"].get("hand") or {}).get("delay_s") or 0.0)
+        if delay <= 0:
+            self.d.ctrl[self.hand_acts] = q
+            return
+        # the real hand acts on a command ~70 ms after it is sent (bus + servo; sim2real fit_hand.py)
+        if not hasattr(self, "_hand_queue"):
+            self._hand_queue = deque()
+        self._hand_queue.append((self.d.time + delay, q))
+
+    def _apply_hand_queue(self):
+        qd = getattr(self, "_hand_queue", None)
+        while qd and qd[0][0] <= self.d.time:
+            self.d.ctrl[self.hand_acts] = qd.popleft()[1]
 
     def step(self, seconds):
         for _ in range(max(1, int(round(seconds / self.m.opt.timestep)))):
+            self._apply_hand_queue()
             if not self.floating:
                 (self.arm_joints if self.arm_mode == "joint" else self.arm).compute()
             mujoco.mj_step(self.m, self.d)

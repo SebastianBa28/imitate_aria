@@ -16,10 +16,39 @@ vision:
   n_points: [200, 300]              # FoundationPose's mesh slots: cube 200 + tray 300
 sim:
   reflexes: false
+  # the arm controller fitted on the Dec 11 grid run (sim2real/fit_arm.py; Dec 10 fit: real_arm_params.json)
+  arm_params: real_arm_params_dec12.json
+  # ORCA servos fitted on the hand test (sim2real/fit_hand.py -> logs/dec12/fit_hand.json): every command acts
+  # ~70 ms late (fits 55-80 ms), then a ~critically damped response (no overshoot; real 10-90 % rise ~0.1 s).
+  # ring_abd: 1 usable step -> the mean of index/pinky abd. wrist: no steps in the test, gains unchanged.
+  # stops_deg: joints physically blocked inside the ROM (current at the limit), from hand_rom_measured.json
+  hand:
+    delay_s: 0.05
+    stops_deg: {wrist: [-49.0, 37], thumb_mcp: [-25, 83.0], middle_abd: [-7.8, 6.0], ring_abd: [-3.2, 9.5], ring_mcp: [-20.6, 100]}
+    joints:
+      thumb_cmc: {kp: 1.315, kv: 0.0686}
+      thumb_abd: {kp: 1.686, kv: 0.1189}
+      thumb_mcp: {kp: 0.927, kv: 0.0562}
+      thumb_dip: {kp: 1.207, kv: 0.0725}
+      index_abd: {kp: 0.954, kv: 0.0552}
+      index_mcp: {kp: 0.885, kv: 0.0548}
+      index_pip: {kp: 3.485, kv: 0.5472}
+      middle_abd: {kp: 7.684, kv: 0.6218}
+      middle_mcp: {kp: 1.183, kv: 0.0918}
+      middle_pip: {kp: 2.586, kv: 0.2705}
+      ring_abd: {kp: 1.267, kv: 0.0781}
+      ring_mcp: {kp: 1.618, kv: 0.1422}
+      ring_pip: {kp: 1.335, kv: 0.0890}
+      pinky_abd: {kp: 1.580, kv: 0.1010}
+      pinky_mcp: {kp: 1.112, kv: 0.0662}
+      pinky_pip: {kp: 2.280, kv: 0.1895}
   sticky_grasp: {enabled: false}    # physical grasping only
   # table top = the Dec 11 calibration's board plane (board 7 mm thick), tilted as calibrated (0.57 deg):
   # z -0.0165 at the board origin, -0.018 at the table centre (x 0.575)
-  table: {tilt_from_calibration: true}
+  # offset_m: the real table is 3.5 mm below that plane (rms 0.9 mm over the 6 touch spots, no significant tilt),
+  # measured 2026-12-11 from the touch snapshots' depth anchored on the two spots that touched
+  # (sim2real/touch_depth.py -> logs/dec12/touch_depth.json). The station's calibration files are unchanged.
+  table: {tilt_from_calibration: true, offset_m: -0.0035}
   objects:                          # the FoundationPose meshes (config/meshes on control-fp): cube 57.5 mm,
     # tray 295 x 195 x 75 mm, 4 mm walls. Masses are estimates (no scale): a 57 mm speed cube 80-100 g, the tray ~250 g
     - {shape: cube, half: [0.02875, 0.02875, 0.02875], mass: 0.09, xy: [0.45, -0.10], yaw: 0}

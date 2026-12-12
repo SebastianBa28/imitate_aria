@@ -54,6 +54,7 @@ DEFAULTS = {
     "floating": False,
     # "real" (fitted to the robot, real_arm.py) | "impedance" (guessed gains) | None = real if fitted
     "arm_controller": None,
+    "arm_params": None,           # fitted real-arm parameter file (relative to sim/), default real_arm_params.json
     # robot link pairs that collide with their meshes' convex hulls instead of the fitted capsules: the capsules of
     # link3 and link5 overlap when the elbow bends (to ~-95 deg) while the real links are still up to ~7 cm apart,
     # which locked the sim's elbow (2026-12-10); the meshes still stop the links where they really touch
@@ -201,6 +202,9 @@ def build(conf, sim_conf=None):
         tpos = list(np.array([cx, cy, z_c]) - 0.02 * n)
         tquat = list(_pose(np.block([[_rot_z_to(n), np.zeros((3, 1))], [np.zeros((1, 3)), np.ones((1, 1))]]))[1])
         z_table = float(z_c)
+    if sc["table"].get("offset_m"):          # a measured correction of the table height (sim2real touch fit)
+        tpos = list(np.asarray(tpos, float) + [0.0, 0.0, float(sc["table"]["offset_m"])])
+        z_table += float(sc["table"]["offset_m"])
     wb.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[tx / 2, ty / 2, 0.02],
                 pos=tpos, quat=tquat, material="table", contype=SCENE_CONTYPE, conaffinity=SCENE_CONAFF)
     wb.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[3, 3, 0.1], pos=[0, 0, z_table - 0.75],
@@ -263,10 +267,14 @@ def build(conf, sim_conf=None):
 
     hc = sc["hand"]
     rom = {n: (lo, hi) for n, lo, hi in zip(hand.JOINT_NAMES, hand.LOWER_RAD, hand.UPPER_RAD)}
+    # sim.hand.stops_deg {joint: [lo, hi]}: where the real joint is physically blocked inside its ROM (measured at
+    # the motor's current limit). Only the joint range changes: commands keep the station's ROM, so the servo pushes
+    # against the stop at its force limit, as the real one does.
+    stops = {n: tuple(np.radians(v)) for n, v in (hc.get("stops_deg") or {}).items()}
 
     def hand_hinge(body, j):
-        body.add_joint(name=j.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=j.axis, range=list(rom[j.name]),
-                       damping=hc["damping"], armature=hc["armature"])
+        body.add_joint(name=j.name, type=mujoco.mjtJoint.mjJNT_HINGE, axis=j.axis,
+                       range=list(stops.get(j.name, rom[j.name])), damping=hc["damping"], armature=hc["armature"])
 
     orca_vis = {k: (m, o) for k, (m, o) in ORCA_VISUALS.items()}
     _add_chain(spec, root, "hand_root", _tree(orca), orca_vis, ORCA_MASS, FINGER_SEGMENT_MASS,
@@ -312,7 +320,9 @@ def build(conf, sim_conf=None):
     for n in hand.JOINT_NAMES:
         a = spec.add_actuator(name=f"hand_{n}", target=n, trntype=mujoco.mjtTrn.mjTRN_JOINT)
         is_wrist = n == "wrist"
-        a.set_to_position(kp=hc["wrist_kp" if is_wrist else "kp"], kv=hc["wrist_kv" if is_wrist else "kv"])
+        g = (hc.get("joints") or {}).get(n, {})        # sim.hand.joints {joint: {kp, kv}}: fitted per joint
+        a.set_to_position(kp=g.get("kp", hc["wrist_kp" if is_wrist else "kp"]),
+                          kv=g.get("kv", hc["wrist_kv" if is_wrist else "kv"]))
         a.ctrlrange = list(rom[n])
         f = hc["wrist_force" if is_wrist else "force"]
         a.forcerange = [-f, f]
