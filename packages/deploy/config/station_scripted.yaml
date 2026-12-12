@@ -1,0 +1,65 @@
+# Pick and place from one Aria demonstration, no learned model (deploy/policies/scripted_pick.py). Only what differs from station.yaml:
+#   IMITATE_DEPLOY_CONFIG=config/station_scripted.yaml pixi run --as-is -e pose real-fp
+# One run: Home, then Start (it finds the objects itself). After each run: tools/trials.py label.
+# Offline check without robot, ROS or GPU: python tools/scripted_dryrun.py
+extends: station.yaml
+policy:
+  plugin: deploy.policies.scripted_pick:ScriptedPickPolicy
+  checkpoint: null
+  scripted:
+    method: aria                    # aria: the demonstrated skill, on the cube and tray where they are now;
+                                    # fixed: the comparison, waypoints replayed (config/station_fixed.yaml)
+    skill_file: config/skill_aria.yaml          # from tools/extract_skill.py
+    waypoints_file: config/fixed_waypoints.yaml # from tools/trials.py nominal
+    hand_file: config/scripted_grasp.yaml   # open / grasp postures and where the cube sits in the hand
+    squeeze_deg: 10.0               # finger joints commanded this much past the grasp posture: the grip force
+    finger_yaw_deg: 0.0             # preferred finger direction (0 = away from the robot base); the closest cube
+                                    # face to it is used
+    max_yaw_deg: 60.0               # ... if it is within this of the preference (at least 45: there is always one)
+    min_approach_deg: 60.0          # the demonstrated approach is made at least this steep (90 = straight down)
+    # arm
+    speed_m_s: 0.15                 # peak speed (half this and slow_m_s for first tests)
+    slow_m_s: 0.07                  # descend, lower, place
+    speed_deg_s: 30.0
+    carry_clear_m: 0.03             # hand and cube above the box rim while travelling
+    place_clear_m: 0.02             # hand above the tray's rim (or its floor) when letting go ...
+    place_floor_m: 0.01             # the cube is let go at least this far above the tray's floor
+    place_wall_m: 0.03              # ... parts of the hand inside the tray this far from its walls
+    start_at_home: true             # Start refuses unless the arm is at arm.home: the same start pose for every run
+    retreat_m: 0.08
+    # the real arm settles 12 mm / 7 deg short (median; up to 19 mm / 12 deg: sim2real branch, 2026-12-11)
+    reach_tol_m: 0.025              # a move is done this close ...
+    reach_tol_deg: 14.0
+    precise_tol_m: 0.005            # ... the moves to the cube and into the tray this close: they correct themselves
+    precise_tol_deg: 3.0
+    correct_every_s: 0.6            # a correction this often once the move's profile has ended ...
+    correct_gain: 0.8               # ... of this share of the remaining error ...
+    max_correction_m: 0.03          # ... in all at most this much
+    max_correction_deg: 15.0
+    step_timeout_s: 5.0             # the run stops if a move hasn't arrived this long after its profile ended
+    # hand
+    close_s: 1.0
+    open_s: 1.0
+    settle_s: 0.5
+    table_clear_m: 0.005            # refuse a grasp that brings a finger joint or tip closer to the table
+    box_clear_m: 0.02               # ... or within this of the box
+    # cube and box
+    cube_index: 0                   # vision.prompts order
+    box_index: 1
+    locate_s: 1.0                   # poses averaged over this before the arm moves
+    locate_timeout_s: 5.0
+    steady_mm: 5.0                  # refuse to start if they move more than this
+    max_tilt_deg: 15.0
+    max_height_diff_m: 0.03         # refuse if cube and box (or cube and table_z_m) are further apart in height
+    table_z_m: -0.014               # table height, base frame. The cube stands on it whatever the tracker says; null =
+                                    # the higher of the tracked undersides. -0.014: the Dec 11 calibration's table plane
+                                    # near x 0.5, y 0 (-10.5 mm) less the 3.5 mm the real table is below it (sim2real
+                                    # touch test, 2026-12-12). Redo after a new hand-eye calibration.
+    check_lift: true                # after the lift the tracked cube must have risen too
+    max_retries: 2
+    time_limit_s: 90.0              # a trial's limit: no retry unless retry_needs_s is left
+    retry_needs_s: 52.0             # detect to verify, from the failed lift
+    verify_s: 3.0                   # at the end: is the cube still in the tray after this?
+    detect_min_s: 2.0               # object poses older than this after asking the tracker for new ones are ignored
+    detect_timeout_s: 30.0          # segmentation + registration of both objects
+    runs_file: .cache/scripted_runs.jsonl   # one line per run; null = off

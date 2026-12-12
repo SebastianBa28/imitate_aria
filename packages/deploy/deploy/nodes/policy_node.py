@@ -80,6 +80,7 @@ class PolicyNode(Node):
         self.action_hand_pub = self.create_publisher(JointState, contract.POLICY_ACTION_HAND, 10)
         self.action_arm_pub = self.create_publisher(PoseStamped, contract.POLICY_ACTION_ARM, 10)
         self.metrics_pub = self.create_publisher(String, contract.POLICY_METRICS, 10)
+        self.tracker_pub = self.create_publisher(String, contract.TRACKER_COMMAND, 10)
         self.state_pub = self.create_publisher(String, contract.POLICY_STATE, LATCHED_QOS)
         self.create_timer(1.0 / pc["hz"], self.tick)
         self.create_timer(1.0, self.publish_state)
@@ -117,7 +118,7 @@ class PolicyNode(Node):
                 return "arm pose missing or stale"
             if self.arm_frame != contract.ARM_FRAME:
                 return f"arm pose is in frame {self.arm_frame!r}, commands use {contract.ARM_FRAME!r}"
-        if self.needs_objects:
+        if self.needs_objects and not getattr(self.policy, "checks_objects_itself", False):
             a = self.age(self.t_objects)
             if a is None or a > self.obj_stale:
                 return "object points missing or stale (is tracker_node tracking?)"
@@ -169,6 +170,7 @@ class PolicyNode(Node):
 
     def run_command(self, cmd):
         if cmd in ("stop", "reset"):
+            self.run_ended("stopped by hand")
             self.status = "idle"
             if cmd == "reset":
                 self.steps = 0
@@ -183,6 +185,7 @@ class PolicyNode(Node):
             self.last_arm = (self.arm[0].copy(), self.arm[1].copy()) if self.uses_arm else None
             if cmd in ("start", "preview"):
                 try:
+                    self.policy.previewing = cmd == "preview"
                     self.policy.reset(self.observation())
                 except Exception as e:
                     return False, f"policy reset failed: {e}"
@@ -191,7 +194,13 @@ class PolicyNode(Node):
             return True, ""
         return False, "unknown command"
 
+    def run_ended(self, why):
+        """Tell a policy that keeps a log of its runs (ScriptedPickPolicy.ended) that this one is over."""
+        if self.status == "running" and hasattr(self.policy, "ended"):
+            self.policy.ended(why)
+
     def fault(self, why):
+        self.run_ended(why)
         self.status, self.message = "fault", why
         self.get_logger().error(why)
         self.publish_state()
@@ -215,6 +224,10 @@ class PolicyNode(Node):
             except Exception as e:
                 return self.fault(f"policy error: {e!r}")
             latency_ms = (time.perf_counter() - t0) * 1e3
+            cmd = getattr(self.policy, "tracker_command", None)      # a policy may (re)start the tracker itself
+            if cmd:
+                self.policy.tracker_command = None
+                self.tracker_pub.publish(String(data=cmd))
             hand_t, arm_t = action.hand_q, (None if action.arm_pos is None else (action.arm_pos, action.arm_quat))
             info = {f"policy.{k}": float(v) for k, v in action.info.items()}
             self.steps += 1
@@ -258,11 +271,16 @@ class PolicyNode(Node):
         self.action_hand_pub.publish(hand_msg)
         if arm_msg is not None:
             self.action_arm_pub.publish(arm_msg)
-        if self.status == "preview":
-            return                                       # nothing goes to the robot
-        self.hand_cmd_pub.publish(hand_msg)
-        if arm_msg is not None:
-            self.arm_cmd_pub.publish(arm_msg)
+        if self.status != "preview":                     # preview: nothing goes to the robot
+            self.hand_cmd_pub.publish(hand_msg)
+            if arm_msg is not None:
+                self.arm_cmd_pub.publish(arm_msg)
+
+        # a policy that ends by itself (ScriptedPickPolicy) sets `finished`
+        if self.status in ("running", "preview") and getattr(self.policy, "finished", False):
+            self.status = "idle"
+            self.publish_state()
+            return
 
         if self.status == "homing":
             # reached = the hand at its commanded pose (via IK it can differ slightly from NEUTRAL) and the arm at home

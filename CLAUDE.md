@@ -157,6 +157,18 @@ nodes). No linter, formatter or tests are configured.
   Checked on the training machine (2026-12-11): deploy `PolicyCore` = imitate-il `metrics.load_predictor` (points
   0.000 mm, grasp probabilities < 3e-7; also an `IL_OBJ_ID` model), a kinematic closed loop (objects held still)
   closes at 9-10 cm palm-cube, then lifts. Not run: `gui_check.py`, the real robot.
+- **Pick and place from one Aria demonstration** (branch `scripted-pick`, 2026-12-11; no learned model;
+  `IMITATE_DEPLOY_CONFIG=config/station_scripted.yaml`): `tools/extract_skill.py DATASET --episode N` turns one demo into
+  `config/skill_aria.yaml` (palm tilt and finger direction at the grasp, approach direction, carry height, where the cube
+  ends up in the tray; all relative to cube / tray); `deploy/policies/scripted_pick.py:ScriptedPickPolicy` puts it on the
+  cube and tray where they are now (poses = rigid fit of `config/meshes/*_points.npy` to the FoundationPose slots) and
+  runs detect → approach → grasp → lift (tracked cube must rise, else retry) → place → verify. The moves down to the cube and into
+  the tray correct for the arm settling short (~12 mm / 7 deg, sim2real branch). Fingers: the robot's own
+  preset, `config/scripted_grasp.yaml`. Required comparison: `config/station_fixed.yaml` (fixed waypoints from
+  `tools/trials.py nominal`). Trial table: `tools/trials.py label|table`. Offline: `python tools/scripted_dryrun.py` (logic,
+  geometry, reach; not the physical grasp). policy_node: the policy can command the tracker (`tracker_command`), skip the
+  stale-points check (`checks_objects_itself`), end a run (`finished`) and is told of stops (`ended`). The task's rules:
+  `Untitled presentation.pdf` in the folder above the repo. Not yet run on the robot.
 - **Human-like retargeting** (ported 2026-12-10 from `origin/retarget/human-to-orca`, `imitate_common` → `kinematics`;
   that branch's `packages/retarget/README.md` has the measurements): `policy.hand_scale.file:
   config/retarget/hand_scale.json` = knuckle-anchored `HandScaler` (palm 0.92, fingers 0.85–1.02, human knuckles;
