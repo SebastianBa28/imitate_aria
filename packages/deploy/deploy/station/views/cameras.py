@@ -1,5 +1,5 @@
-"""Cameras card: colour / depth / both per camera (one switch in the card header, like the old web page), each image a
-4:3 "figure" with a caption ("<label> colour", fps), and switchable overlays (deploy/station/overlays.py)."""
+"""Cameras card: the colour image of every camera in use, side by side, each a 4:3 "figure" with a caption
+("<label> colour", fps), and switchable overlays (deploy/station/overlays.py)."""
 from collections import deque
 
 import numpy as np
@@ -68,8 +68,7 @@ class _Figure(QFrame):
         self.sync()
 
     def sync(self):
-        """Height from width, child to our size. Also called on refresh: a widget hidden by the Colour/Depth/Both
-        switch misses the resize event of its own setFixedHeight."""
+        """Height from width, child to our size. Also called on refresh, in case a resize event was missed."""
         h = int(round(self.width() / ASPECT))
         if h != self.height():
             self.setFixedHeight(h)
@@ -99,6 +98,7 @@ class CameraView(QWidget):
         self.vb.setAspectLocked(True)
         self.vb.invertY(True)
         self.vb.setMenuEnabled(False)
+        self.vb.setMouseEnabled(False, False)      # fixed view: no wheel zoom or drag pan (the wheel scrolls the page)
         self.vb.setDefaultPadding(0)
         self.image = pg.ImageItem()
         self.vb.addItem(self.image)
@@ -166,7 +166,7 @@ class CameraView(QWidget):
             self._fit()
 
     def _fit(self):
-        """Whole image in view (again after a resize: views hidden by the Colour/Depth/Both switch keep old ranges)."""
+        """Whole image in view (again after a resize)."""
         key = (self.img_size, self.vb.width(), self.vb.height())
         if self.img_size and self.vb.width() > 1 and self.vb.height() > 1 and key != self._fitted:
             self._fitted = key
@@ -249,13 +249,9 @@ class CameraView(QWidget):
 class CamerasDock(StationCard):
     TITLE = "Cameras"
     MIN_PERIOD_S = 1 / 30
-    MODES = (("color", "Colour"), ("depth", "Depth"), ("both", "Both"))
 
     def __init__(self, ctx):
         super().__init__(ctx)
-        self.mode = "color"
-        self.add_header_widget(theme.segmented(list(self.MODES), self.mode, self._set_mode))
-
         w = QWidget()
         lay = QVBoxLayout(w)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -292,36 +288,15 @@ class CamerasDock(StationCard):
         lay.addLayout(self.grid)
         lay.addStretch(1)
 
-        self.views = {}    # (cam, kind) -> CameraView
-        for cam in ctx.cameras:
-            for kind in ("color", "depth"):
-                self.views[cam, kind] = CameraView(ctx, cam, ctx.labels.get(cam, cam), kind, self.checks)
+        self.views = {}    # cam -> CameraView (colour), one row, side by side
+        for i, cam in enumerate(ctx.cameras):
+            v = CameraView(ctx, cam, ctx.labels.get(cam, cam), "color", self.checks)
+            self.views[cam] = v
+            self.grid.addWidget(v, 0, i)
+            self.grid.setColumnStretch(i, 1)
         if not self.views:
             lay.insertWidget(0, theme.hint("No cameras in use (cameras.use)."))
-        self._layout()
         self.setWidget(w)
-
-    def _active(self):
-        kinds = ("color", "depth") if self.mode == "both" else (self.mode,)
-        return [self.views[cam, k] for cam in self.ctx.cameras for k in kinds]
-
-    def _layout(self):
-        for v in self.views.values():
-            self.grid.removeWidget(v)
-            v.setVisible(False)
-        both = self.mode == "both"
-        for col in range(2):
-            self.grid.setColumnStretch(col, 1 if (both or col == 0) else 0)
-        for i, v in enumerate(self._active()):
-            self.grid.addWidget(v, *((i // 2, i % 2) if both else (i, 0)))
-            v.setVisible(True)
-            v.force()
-
-    def _set_mode(self, mode):
-        if mode != self.mode:
-            self.mode = mode
-            self._layout()
-            self._last_refresh = 0.0
 
     def _force(self):
         for v in self.views.values():
@@ -349,5 +324,5 @@ class CamerasDock(StationCard):
         if not self.views:
             return
         data = self.overlay_data(now) if self.ctx.cams else {}
-        for v in self._active():
+        for v in self.views.values():
             v.refresh(now, data)

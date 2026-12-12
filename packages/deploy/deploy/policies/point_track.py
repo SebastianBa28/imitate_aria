@@ -13,7 +13,9 @@ Each tick (policy.hz, 10 = the rate the training data was tracked at):
   target            = policy.chunk.mode: player = play `execute` steps of each plan, anchored to the current
                       keypoints over `anchor` steps, the next plan cross-faded over `cross` steps (chunking.ChunkPlayer;
                       the fingertip policies' closed-loop setting 5/5/3); ensemble = every chunk of the last
-                      window_s blended at t + lookahead_s (chunking.TemporalEnsembler)
+                      window_s blended at t + lookahead_s (chunking.TemporalEnsembler); with chunk.time_scale s the
+                      plans play s times slower, and window_s, k, ramp_s and replan_every count in plan time
+                      (scaled by s); lookahead_s stays in real seconds
   safety            = fingertip targets kept at least policy.safety.tip_floor_z (base frame z, m) high
   command (8 keypoints) = palm pose from the palm triangle (wrist + knuckles) -> flange pose through
                       arm.T_flange_mount at the measured wrist angle; ORCA wrist fixed at retarget.wrist_deg;
@@ -147,7 +149,17 @@ class PointTrackPolicy(Policy):
         if self.mode not in ("ensemble", "player"):
             raise ValueError(f"policy.chunk.mode {self.mode!r}: ensemble or player")
         self.lookahead = float(cc.get("lookahead_s", self.dt))
-        self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
+        self.ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5), cc.get("ramp_s", 0.0))
+        # ensemble: a new chunk every replan_every plan steps (= replan_every * time_scale ticks; 1 = every step); in
+        # between the target keeps coming from the chunks already predicted (same blending, same lookahead), while
+        # the history still records every tick
+        self.replan_every = max(1, int(cc.get("replan_every", 1)))
+        # ensemble: plans played time_scale times slower (each step lasts dt * time_scale), starting from the keypoints
+        # measured when they were predicted; 1 = the training data's speed
+        self.time_scale = float(cc.get("time_scale", 1.0))
+        if not 0.0 < self.time_scale <= 10.0:
+            raise ValueError(f"policy.chunk.time_scale {self.time_scale}: must be in (0, 10]")
+        self.ticks, self.last_chunk = 0, None
         self.player = ChunkPlayer(cc.get("execute", 5), cc.get("anchor", 5), cc.get("cross", 3))
         self.grasp_player = ChunkPlayer(cc.get("execute", 5), 0, cc.get("cross", 3))   # the grasp flag, same timing
         self.grasp_ensembler = TemporalEnsembler(cc.get("window_s", 1.0), cc.get("k", 0.5))
@@ -273,11 +285,48 @@ class PointTrackPolicy(Policy):
         self.grasp_player.reset()
         self.grasp_ensembler.reset()
         self.g_closing, self.grip, self.grasp_p = False, 0.0, 0.0
+        self.grasp_plan = None          # the newest plan's raw grasp probabilities (debug), before lead_steps
         self.q_cmd = np.asarray(obs.hand_q, dtype=np.float64).copy()
         self.attached, self.pg_count, self.cube_in_palm = None, 0, None
         if self.h2o is not None:          # smoothness starts from the measured fingers, not the last run
             self.h2o.q_prev = np.clip(self.q_cmd, self.h2o.ik.lower, self.h2o.ik.upper)
         self.note = None
+        self.ticks, self.last_chunk = 0, None
+
+    # --- live tuning (policy_node "set {json}", the GUI's Policy card) ---
+    TUNABLE = ("window_s", "k", "lookahead_s", "replan_every", "time_scale")
+
+    def replan_ticks(self):
+        """replan_every counts plan steps: that many training-data steps played, i.e. replan_every * time_scale ticks."""
+        return max(1, int(round(self.replan_every * self.time_scale)))
+
+    def params(self):
+        """The ensemble settings in use (policy_node reports them in /policy/state)."""
+        return {"window_s": self.ensembler.window_s, "k": self.ensembler.k, "lookahead_s": self.lookahead,
+                "replan_every": self.replan_every, "time_scale": self.time_scale}
+
+    def set_params(self, d):
+        """Change ensemble settings while running; checks every value before applying any. -> params()."""
+        unknown = set(d) - set(self.TUNABLE)
+        if unknown:
+            raise ValueError(f"unknown parameter(s) {sorted(unknown)}: {', '.join(self.TUNABLE)}")
+        new = {**self.params(), **{k: float(v) for k, v in d.items()}}
+        if not 0.0 < new["time_scale"] <= 10.0:
+            raise ValueError("time_scale must be in (0, 10]")
+        horizon = self.t_out * self.dt * new["time_scale"]
+        if not 0.0 < new["window_s"] <= 10.0:
+            raise ValueError("window_s must be in (0, 10] s (plan time)")
+        if not -5.0 <= new["k"] <= 5.0:
+            raise ValueError("k must be in [-5, 5]")
+        if not 0.0 <= new["lookahead_s"] <= horizon:
+            raise ValueError(f"lookahead_s must be in [0, {horizon:g}] s (the chunk's length)")
+        if new["replan_every"] != int(new["replan_every"]) or not 1 <= new["replan_every"] <= self.t_out:
+            raise ValueError(f"replan_every must be a whole number of plan steps in [1, {self.t_out}]")
+        for e in (self.ensembler, self.grasp_ensembler):
+            e.window_s, e.k = new["window_s"], new["k"]
+        self.lookahead, self.replan_every = new["lookahead_s"], int(new["replan_every"])
+        self.time_scale = new["time_scale"]
+        return self.params()
 
     def act(self, obs):
         if obs.objects is None:
@@ -290,7 +339,12 @@ class PointTrackPolicy(Policy):
         self.hand_hist.append(kp)
         self.obj_hist.append(transform_points(self.T_model_base, self.last_obj))
         infer_ms, chunk, g_chunk = 0.0, None, None
-        if self.mode == "ensemble" or self.player.need_plan():
+        if self.mode == "ensemble":
+            need = self.last_chunk is None or self.ticks % self.replan_ticks() == 0
+            self.ticks += 1
+        else:
+            need = self.player.need_plan()
+        if need:
             t_pred = time.perf_counter()
             if self.grasp:
                 chunk, g_chunk = self.core.predict(np.stack(self.hand_hist), np.stack(self.obj_hist), with_grasp=True)
@@ -299,16 +353,22 @@ class PointTrackPolicy(Policy):
             infer_ms = 1e3 * (time.perf_counter() - t_pred)
             chunk = transform_points(self.T_base_model, chunk.reshape(-1, 3)).reshape(chunk.shape)
             if g_chunk is not None:       # read lead_steps ahead: shift the flag plan, last value held
+                self.grasp_plan = np.asarray(g_chunk, dtype=np.float64).reshape(-1).copy()
                 g_chunk = np.concatenate([g_chunk[self.g_lead:], np.repeat(g_chunk[-1:], min(self.g_lead, len(g_chunk)))])
                 g_chunk = g_chunk[:, None, None]                          # (T, 1, 1): the executors' layout
         if self.mode == "ensemble":
-            self.ensembler.add(obs.t, chunk, self.dt)
+            if chunk is not None:
+                self.ensembler.add(obs.t, chunk, self.dt, start=kp_base[self.idx],
+                                   scale=self.time_scale)
+                self.last_chunk = chunk
             tau = obs.t + self.lookahead
-            target = self.ensembler.query(tau)
+            target = self.ensembler.query(tau, now=obs.t)
+            if target is None:                  # past the end of every chunk (replan_every too long): hold its end
+                target = self.last_chunk[-1]
             spread = self.ensembler.spread(tau)
-            plan = chunk
+            plan = self.last_chunk
             if g_chunk is not None:
-                self.grasp_ensembler.add(obs.t, g_chunk, self.dt)
+                self.grasp_ensembler.add(obs.t, g_chunk, self.dt, scale=self.time_scale)
             g_now = self.grasp_ensembler.query(tau) if self.grasp else None
         else:
             if chunk is not None:
@@ -339,13 +399,20 @@ class PointTrackPolicy(Policy):
         self.debug = {"keypoints_now": kp_base[self.idx], "chunk": plan, "target": target,
                       "arm_pos": pos, "arm_quat": quat, "wrist_deg": float(np.degrees(q[self.robot.wrist_index])),
                       "tip_err_mm": 1e3 * tip_err, "infer_ms": infer_ms, "n_obj_valid": n_valid,
-                      "pregrasp": float(pregrasp), "attached": float(self.attached is not None)}
+                      "pregrasp": float(pregrasp), "attached": float(self.attached is not None),
+                      # grasp timing analysis (tools/grasp_timing.py): measured palm centroid (wrist + knuckles),
+                      # this tick's target centroid (= the target palm for palm policies), object centroids by id
+                      "palm_now": kp_base[5:8].mean(0), "target_center": np.asarray(target).mean(0),
+                      "obj_centers": np.stack([self.last_obj[self.obj_id_slots == k].mean(0)
+                                               for k in np.unique(self.obj_id_slots)])}
         self.note = phase
         if self.grasp:
             self.debug.update(grasp_p=self.grasp_p, grasp_on=float(self.g_closing), grip=self.grip)
+            if self.grasp_plan is not None:
+                self.debug["grasp_plan"] = self.grasp_plan
             self.note = f"{phase}, hand {self._grasp_state()}"
         info = {"ik_err_mm": float(np.nanmax(tip_err) * 1e3), "obj_tracked": n_valid, "infer_ms": infer_ms,
-                "chunk_spread_mm": spread * 1e3, "palm_rot_deg": rot_deg, "pregrasp": float(pregrasp),
+                "chunk_spread_mm": spread * 1e3, "replanned": float(chunk is not None), "palm_rot_deg": rot_deg, "pregrasp": float(pregrasp),
                 "attached": float(self.attached is not None),
                 "target_move_mm": float(np.linalg.norm(target[:5] - kp_base[self.idx][:5], axis=1).max() * 1e3)}
         if self.grasp:

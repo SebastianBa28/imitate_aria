@@ -51,7 +51,7 @@ class HandDock(StationCard):
                                                ("Fingertip error", "Largest joint error", "Last command"))
         self.chart = error_chart("Fingertip error (mean)")
         hint = theme.hint("Palm frame, fingers up. Drag to rotate, double-click to reset.")
-        self.setWidget(card_body(framed(v, 338), (self.r_err, self.r_jerr, self.r_age), self.chart, hint))
+        self.setWidget(card_body(framed(v, 480), (self.r_err, self.r_jerr, self.r_age), self.chart, hint))
         self._key = None
         self._chart_t = -math.inf
 

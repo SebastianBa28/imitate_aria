@@ -49,7 +49,7 @@ builds).
   checked against the live arm: `o_t_ee` = `/right/arm/end_effector_pose`). Build once per env with
   `pixi run --as-is -e station build-msgs` (colcon → `ros_msgs/install`, sourced by `config/station_env.sh`).
   The GUI header's "Arm: <mode>" light reads it (green move, red reflex/errors, amber user stopped/recovery,
-  blue guiding, grey idle/no data; tooltip = current + last motion errors; mode changes go to Events).
+  blue guiding, grey idle/no data; tooltip = current + last motion errors; mode changes go to the event log, `ctx.events`, no longer shown).
 - `fastapi-core` (not `fastapi`, which adds the CLI and OpenTelemetry) is pinned `<0.165.1`: 0.165.2 imports
   `opentelemetry.logs`, which is broken in conda-forge's opentelemetry-api 1.45.x (Dec 2026).
 - **`pixi install -e station` can fail building `imitate-deploy`** (`ModuleNotFoundError: filelock` / `httpcore2`
@@ -95,7 +95,7 @@ nodes). No linter, formatter or tests are configured.
   - **preview**: the policy runs on the measured state; targets go to `/policy/action_hand|arm` and `/policy/debug`
     only. No arm controller needed. **start** (from idle/fault only; stop a preview first): every action also goes
     to `/right/hand/command` and `/right/arm/end_effector_pose_cmd`. **home**: hand to `hand.NEUTRAL`, arm to
-    `arm.home` (measured flange pose, 2026-12-07).
+    `arm.home` (measured flange pose, 2026-12-10).
   - Every action: hand clamped to the ROMs, arm target clipped to `arm.workspace`. **No step, speed or lead limit**
     (user's explicit choice, 2026-12: the hand is responsive and current-limited; the arm controller (MPC on the
     NUC) handles far targets). Don't add limits back without asking.
@@ -114,10 +114,13 @@ nodes). No linter, formatter or tests are configured.
   (forward-filled when lost) → last `t_in` ticks → `PolicyCore.predict` (`policies/core.py`, torch;
   `policy.model.module` = `deploy.policies.vn_transformer:Policy` (train.py, `policy_*.pt`) or
   `deploy.policies.models.aina:AinaPolicy` (AINA's network, CC-BY-NC, `aina_*.pt` with mean/std inside);
-  checkpoints load strictly) → `TemporalEnsembler` (`chunking.py`) → `RobotHand.solve`: the palm triangle (wrist +
+  checkpoints load strictly) → `TemporalEnsembler` (`chunking.py`; `chunk.time_scale` plays plans that many times
+  slower, and `window_s`, `k`, `ramp_s`, `replan_every` count in plan time (scaled with it; `lookahead_s` stays real
+  seconds), for the arm controller's lag: measured 2026-12-11 the arm followed at ~1/5 of training speed, 63 mm
+  median gap; before its step 1 a new plan eases from the measured keypoints) → `RobotHand.solve`: the palm triangle (wrist +
   knuckles, at the current finger abduction) gives the palm pose; the flange pose puts the palm there through
   `arm.T_flange_mount` at the wrist's **measured** angle, so the arm takes the palm's whole orientation; the ORCA
-  wrist is **fixed** (always commanded at `retarget.wrist_deg` = −9.75, the middle of its ROM; no wrist/arm pitch
+  wrist is **fixed** (always commanded at `retarget.wrist_deg` = −37 since 2026-12-10, also `hand.NEUTRAL` and the orca config's neutral; no wrist/arm pitch
   split since 2026-12-09); fingertips → HandIK. Feeding the robot's own keypoints back holds the flange exactly. Only `policy.model.frame: robot`. Refuses to load
   without a checkpoint unless `allow_random_weights`; Start refuses with fewer than `policy.min_valid` tracked points
   per object. Checkpoints in `checkpoints/` (gitignored): `policy_best.pt`, `aina_best.pt`, `*_rotated.pt`.
@@ -137,8 +140,8 @@ nodes). No linter, formatter or tests are configured.
   has wait-until-reached without cross-fade and `slowdown`). Open: the parity test against the training repo's
   `metrics.load_predictor` for these fingertip checkpoints (done for the palm + grasp and object-ID models, see below), grasp/carry/release untested.
 - **Palm + grasp policies** (2026-12-11; `IMITATE_DEPLOY_CONFIG=config/station_palm_grasp.yaml`): AINA trained in the
-  imitate-il repo with `IL_HANDS=palm IL_GRASP=1` (`checkpoints/lab_hold_palm_grasp_aina_best.pt`, run
-  `lab_hold_palm_grasp`, rubiks-lab-hold). Inputs: the 3 palm keypoints (wrist, index/pinky knuckle; indices 5-7,
+  imitate-il repo with `IL_HANDS=palm IL_GRASP=1` (`checkpoints/lab_filter_palm_grasp.pt`, run
+  `lab_filter_palm_grasp`; earlier `lab_hold_palm_grasp`, rubiks-lab-hold). Inputs: the 3 palm keypoints (wrist, index/pinky knuckle; indices 5-7,
   human-sized) + the 500 ordered object slots; outputs (30, 3, 3) palm points and (30,) grasp probabilities. The grasp
   flag is the dataset's `observation.grasp` with `grasp_source: hand` = 1 from the closing onset to the last frame
   before the opening (demos: on for ~2.1 s, palm centroid ~8.3 cm from the cube centre at onset).
@@ -175,7 +178,7 @@ nodes). No linter, formatter or tests are configured.
   Published: the fixed slots `config/meshes/<object>_points.npy` (from `tools/sample_mesh_points.py`: FPS over the
   surface without the bottom face, 200 + 300) moved by the pose: every slot always valid (far side too; NaN only if
   not registered, or `drop_weak`). "lost" = best fit < `fit_min` for `vision.lost_s`; FoundationPose keeps a pose, so
-  re-`init` by hand. Metrics add `fit.<prompt>` (charted). Measured on a replayed clip: ~20 Hz, 48 ms per frame for
+  re-`init` by hand. Metrics add `fit.<prompt>` (shown on Live values). Measured on a replayed clip: ~20 Hz, 48 ms per frame for
   both objects, cube jitter ~0.15 mm. Needs the `pose` env: CUDA 12.8 toolkit + FoundationPose's extensions
   (nvdiffrast, pytorch3d, `mycpp`; `pixi run -e pose build-fp`), FoundationPose cloned at `third_party/FoundationPose`
   (`FP_ROOT`, gitignored, weights in its `weights/`). Its modules resolve paths from their own files (no chdir).
@@ -195,15 +198,14 @@ nodes). No linter, formatter or tests are configured.
   file, `station:=false` skips it; closing it leaves the nodes running). `bridge.py` (`StationBridge`, node name
   `"station"`) on a SingleThreadedExecutor thread fills ROS-free buffers (`buffers.SeriesStore`,
   `monitor.HealthBoard`, `bridge.EventLog`, `latest_image`, `latest_objects`); a QTimer at `station.gui_hz`
-  refreshes the cards on screen. Layout = the old web dashboard's card grid (Policy | Cameras | Arm, Topic health | Cameras | Hand, Policy metrics, Events) in a scroll area under a fixed header (pills, E-STOP); look in `theme.py` (old palette + helpers: legend, readout, pill, segmented, mini_chart). `context.StationContext` = what panels get (conf, buffers, `cams` =
+  refreshes the cards on screen. Layout = the old web dashboard's card grid (Policy | Cameras | Arm, Topic health (2 rows) | Arm | Hand, Topic health | Live values; the Events and Metrics cards were removed 2026-12-12; Live values = `views/live.py`: wrist error cmd vs measured, tracker fits, tracker lag, grasp p + mode, numbers only) in a scroll area under a fixed header (pills, E-STOP); look in `theme.py` (old palette + helpers: legend, readout, pill, segmented, mini_chart). `context.StationContext` = what panels get (conf, buffers, `cams` =
   `CameraModel` per camera in use, `robot_hand`, `prompts`, `run_command(target, cmd)` on worker threads).
   Panels = `views/*` `StationCard` subclasses placed by `app.CARDS` ("module:Class" -> grid cell; a missing module
   shows a placeholder): Control (policy Preview/Start/Stop/Home/Reset, Start/Home confirm; tracker; hand torque/estop),
   Cameras (`views/cameras.py`, overlays from `overlays.py`: `@overlay("Name") def fn(cam, data) -> [Points |
   Marker | Polyline]`, `project_base(cam, P_base)`; first ones: object points, centroids, robot keypoints),
   Robot 3D + Hand (`views/robot3d.py`, `views/hand.py`, FK in `robot_model.py` + `kinematics.urdf.link_frames`,
-  meshes `packages/deploy/assets/robot/meshes.{bin,json}`), Metrics (`views/metrics.py`: `metric.*`,
-  `metric.tracker.*`, `derived.*_err` from `derived.py`), Topic health, Events. Esc anywhere / the top E-STOP =
+  meshes `packages/deploy/assets/robot/meshes.{bin,json}`), Topic health. Esc anywhere / the top E-STOP =
   policy stop + hand estop (disconnects the hand until hand_node restarts).
   - Test without hardware: `cd packages/deploy && ROS_DOMAIN_ID=46 pixi run --as-is -e station python
     tools/gui_check.py --policy --out DIR` (fake_station + policy_node in preview + hidden GUI screenshot, PASS/FAIL
@@ -211,6 +213,13 @@ nodes). No linter, formatter or tests are configured.
     `app.py --screenshot PATH --after S` renders hidden (`WA_DontShowOnScreen`; Qt `offscreen` has no OpenGL).
   - The web dashboard (`packages/dashboard/web`, `station/server.py`, `camera.py`, fastapi deps) is no longer
     launched; delete it once the GUI is confirmed on the robot.
+
+- **Run debugging tools** (2026-12-12, `packages/deploy/tools/`): `record_run.py` (read-only recorder: arm command
+  vs measured, `/policy/debug|metrics|state`, object points; stop with `touch <out>.npz.stop`), `grasp_timing.py`
+  (per grasp onset: measured vs target palm -> cube distance, the raw plan's own close point, arm lag),
+  `sim_closed_loop.py` (the real policy against an `ideal` or `fitted` (delay, speed limit, offset) arm on a
+  recorded scene, `--sweep` over the ensemble settings; no ROS). `PointTrackPolicy.debug` carries `palm_now`,
+  `target_center`, `obj_centers`, `grasp_plan` for them.
 
 ## ROS networking (hard-won, keep)
 
@@ -234,14 +243,14 @@ nodes). No linter, formatter or tests are configured.
   "Side"). Colour: the full sensor 2x2-binned (1352x1012, 4:3, ~63 x 50 deg) resized to 960x720 (width a multiple
   of 16, or depth alignment kills the stream), fixed focus (`cameras.lens` in `station.yaml`; refocusing needs
   `calib-cams` and `calib-handeye`, which were on the deleted `debug` branch). Depth 640x400 stereo aligned
-  to colour on the camera, IR projector 800 mA. Units pinned in `cameras.mxid` (`oak` = `18443010011AAA0F00`,
+  to colour on the camera, IR projector 800 mA. Units pinned in `cameras.mxid` (`oak` = `1844301041F9AC0F00` since 2026-12-11, not yet calibrated: `cam_world_calib.json` `oak` is the old unit `18443010011AAA0F00`;
   `oak_1` = `19443010914B9A2E00`). Only one process can open an OAK; needs USB 3. In depthai 2.32 `dai.Device` needs
   a `DeviceInfo` from `getAllAvailableDevices()`. Calibration: `config/cam_world_calib.json` and
   `config/world_base_calib.json` (recopy after recalibrating).
 - **ORCA hand**: `/dev/ttyACM0`/`ACM1` (`port: auto`), `root:dialout` (the station account is in `dialout`; a new
   group needs all sessions to end, or a reboot; meanwhile `sg dialout -c "<cmd>"`). `config/orca/calibration.yaml`
   is gitignored; back it up outside git (`~/orca_calibration_backups/`). hand_node refuses to start without it unless
-  `calibrate:=true`. Wrist neutral −65 deg (= `policy.retarget.wrist_deg`). Motor 12 intermittently misses sync reads
+  `calibrate:=true`. Wrist neutral −37 deg (= `policy.retarget.wrist_deg`). Motor 12 intermittently misses sync reads
   at rest. Once every motor stopped answering after moving to neutral and the ttyACM devices re-enumerated
   (suspected brown-out; `sudo dmesg -w` would show it). The serial bus handles ~140–160 sync reads/s; hand_node reads
   at 100 Hz.
@@ -255,9 +264,10 @@ nodes). No linter, formatter or tests are configured.
   `joint_roms.wrist`; the wrist calibration can stop short (blocked, or under load), and orca_core skips the wrist
   on recalibration unless `calibrate(force_wrist=True)`. The wrist motor's position reference shifts between
   power-ups/swaps: recalibrate after replugging. Check against the camera with a torque-off sweep (fit true vs
-  reading). The current hand: true stops −56.5…+37 (= its `joint_roms.wrist`), held fixed at −9.75.
-- **Franka**: pose at ~30 Hz. `arm.home` = `[0.285, -0.2363, 0.4613, 0.8612, -0.4235, 0.2678, -0.0855]` (flange
-  pose measured 2026-12-07 with the Desk end-effector transform cleared). `arm.workspace` x from 0.07 to include it.
+  reading). The current hand: true stops −56.5…+37 (= its `joint_roms.wrist`), held fixed at −37 (measured −35 at home).
+- **Franka**: pose at ~30 Hz. `arm.home` = `[0.3059, -0.0295, 0.3102, 0.8587, -0.0068, -0.5125, -0.0016]` (flange
+  pose re-read 2026-12-10 with the L bracket, wrist at −37; earlier homes are commented in `station.yaml`; the Desk
+  end-effector transform must stay cleared). `arm.workspace` x from 0.07 to include it.
   The NUC runs the MPC controller; a Reflex (`power_limit_violation`) can stop the arm while the pose still streams:
   check `robot_mode` first when the arm won't move.
 

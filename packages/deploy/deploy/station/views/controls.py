@@ -1,11 +1,11 @@
 """Policy, tracker and hand controls (the "Policy" card), topic health and the event log, styled like the old web page."""
-import time
+import json
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
-                               QSizePolicy, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout,
-                               QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QGridLayout, QHeaderView, QLabel, QLayout, QMessageBox,
+                               QSizePolicy, QSpinBox, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from deploy.station import theme
 from deploy.station.views.base import StationCard
@@ -17,8 +17,6 @@ MARK_DOT, MARK_RING, MARK_DIAMOND = "●", "○", "◆"
 HEALTH_MARK = {"ok": (MARK_DOT, theme.GOOD), "slow": (MARK_DOT, theme.WARNING), "stale": (MARK_DOT, theme.SERIOUS),
                "missing": (MARK_DIAMOND, theme.CRITICAL), "quiet": (MARK_RING, theme.MUTED),
                "idle": (MARK_RING, theme.MUTED)}
-EVENT_MARK = {"info": ("·", theme.MUTED), "warn": ("!", theme.WARNING), "warning": ("!", theme.WARNING),
-              "error": ("✕", theme.CRITICAL)}
 MARK_ROLE = Qt.UserRole + 1     # item data: (marker, colour) drawn before the item's text
 
 
@@ -160,6 +158,43 @@ class ControlDock(StationCard):
             self.p_buttons[cmd] = b
         lay.addWidget(flow(self.p_buttons.values()))
 
+        # chunk blending, live (policy_node "set {json}"; the values in use come back in /policy/state "params")
+        lay.addWidget(theme.card_title("Chunk blending"))
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(4)
+        self.tune = {}
+        for r, (key, label, lo, hi, step, dec, tip) in enumerate([
+                ("window_s", "Window (s)", 0.1, 10.0, 0.1, 2, "chunks younger than this are blended (plan time: "
+                                                              "x time scale in real seconds)"),
+                ("k", "k", -5.0, 5.0, 0.1, 2, "weight exp(-k * age in plan steps): > 0 favours newer chunks, 0 = mean"),
+                ("lookahead_s", "Lookahead (s)", 0.0, 30.0, 0.05, 2, "target = the blended plan this far ahead of now "
+                                                                     "(real seconds): smaller = closer targets"),
+                ("replan_every", "Replan every", 1, 30, 1, 0, "a new chunk every N plan steps (N x time scale ticks)"),
+                ("time_scale", "Time scale", 0.1, 10.0, 0.5, 2, "plans played this many times slower than the "
+                                                                "training data (1 = its speed, 4 = 4x slower)")]):
+            sb = QSpinBox() if dec == 0 else QDoubleSpinBox()
+            if dec:
+                sb.setDecimals(dec)
+            sb.setRange(lo, hi)
+            sb.setSingleStep(step)
+            sb.setToolTip(tip)
+            sb.setKeyboardTracking(False)
+            sb.valueChanged.connect(lambda *_: self._tune_dirty(True))
+            grid.addWidget(muted(label), r, 0)
+            grid.addWidget(sb, r, 1)
+            self.tune[key] = sb
+        grid.setColumnStretch(1, 1)
+        lay.addLayout(grid)
+        self.tune_apply, self.tune_revert = theme.button("Apply"), theme.button("Revert")
+        self.tune_apply.clicked.connect(self._tune_send)
+        self.tune_revert.clicked.connect(lambda: self._tune_load(force=True))
+        lay.addWidget(flow([self.tune_apply, self.tune_revert]))
+        self.tune_hint = theme.hint("Applies at once, also while running; not saved to station.yaml.")
+        lay.addWidget(self.tune_hint)
+        self._tune_seen, self._tune_is_dirty, self._tune_loading = None, False, False
+        self._tune_dirty(False)
+
         # objects (tracker)
         lay.addWidget(theme.card_title("Objects"))
         row = QGridLayout()
@@ -197,6 +232,34 @@ class ControlDock(StationCard):
             if QMessageBox.question(self, cmd.capitalize(), text) != QMessageBox.Yes:
                 return
         self.ctx.run_command("policy", cmd)
+
+    def _tune_dirty(self, dirty):
+        if self._tune_loading:
+            return
+        self._tune_is_dirty = dirty
+        self.tune_apply.setEnabled(dirty and bool(self._tune_seen))
+        self.tune_revert.setEnabled(dirty and bool(self._tune_seen))
+
+    def _tune_load(self, force=False):
+        """Show policy_node's values (on first sight, on a change, or Revert), unless an edit is pending."""
+        params = (self.ctx.bridge.policy_state or {}).get("params")
+        for sb in self.tune.values():
+            sb.setEnabled(bool(params))
+        if not params or (self._tune_is_dirty and not force) or (params == self._tune_seen and not force):
+            return
+        self._tune_seen = params
+        self._tune_loading = True
+        for key, sb in self.tune.items():
+            if key in params:
+                sb.setValue(int(params[key]) if isinstance(sb, QSpinBox) else float(params[key]))
+        self._tune_loading = False
+        self._tune_dirty(False)
+
+    def _tune_send(self):
+        d = {k: sb.value() for k, sb in self.tune.items()}
+        self.ctx.run_command("policy", "set " + json.dumps(d))
+        self._tune_dirty(False)        # the next state shows what policy_node took (or a refusal in the message)
+        self._tune_seen = None
 
     def set_message(self, msg, level):
         if (msg, level) == self._msg_state:
@@ -239,6 +302,7 @@ class ControlDock(StationCard):
         tmsg = t.get("message") or ""
         self.t_msg.setText(tmsg)
         self.t_msg.setVisible(bool(tmsg))
+        self._tune_load()
 
 
 class MarkDelegate(QStyledItemDelegate):
@@ -335,6 +399,7 @@ class HealthDock(StationCard):
         self.mono = theme.mono_font(11)
         self._layout_key = None
         self.setWidget(t)
+        self._lay.addStretch(1)     # the table has a fixed height: spare card height goes below it, title stays on top
 
     def fit(self):
         """Row heights to the wrapped topic text, the table (and the card) to all rows: the page scrolls, not the table."""
@@ -371,59 +436,4 @@ class HealthDock(StationCard):
             set_cell(t, r, 1, status, self.LEFT, mark=HEALTH_MARK.get(status, (MARK_RING, theme.MUTED)))
             set_cell(t, r, 2, "–" if hz is None else (f"{hz:.1f} / {exp:g} Hz" if exp else f"{hz:.1f} Hz"), self.RIGHT)
             set_cell(t, r, 3, "–" if age is None else f"{max(age, 0.0):.2f} s", self.RIGHT)
-        self.fit()
-
-
-class EventsDock(StationCard):
-    TITLE = "Events"
-    MIN_PERIOD_S = 0.2
-    KEEP = 300
-    ROWS_MIN, ROWS_MAX = 6, 12
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self.table = t = plain_table(4)
-        t.horizontalHeader().setVisible(False)
-        t.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        t.setWordWrap(False)
-        t.setStyleSheet(t.styleSheet() + "QTableWidget { font-size: 13px; }")
-        h = t.horizontalHeader()
-        for c, w in enumerate((76, 64, 90)):
-            h.setSectionResizeMode(c, QHeaderView.Fixed)
-            t.setColumnWidth(c, w + 8)
-        h.setSectionResizeMode(3, QHeaderView.Stretch)
-        t.verticalHeader().setDefaultSectionSize(26)
-        t.verticalHeader().setSectionResizeMode(QHeaderView.Fixed)
-        self.mono = theme.mono_font(12)
-        self.last_id = -1
-        clear = theme.button("Clear")
-        clear.clicked.connect(self.clear)
-        self.add_header_widget(clear)
-        self.setWidget(t)
-        self.fit()
-
-    def clear(self):
-        self.table.setRowCount(0)
-        self.fit()
-
-    def fit(self):
-        n = min(max(self.table.rowCount(), self.ROWS_MIN), self.ROWS_MAX)
-        self.table.setFixedHeight(n * self.table.verticalHeader().defaultSectionSize() + 2)
-
-    def refresh(self, now):
-        new = self.ctx.events.since(self.last_id)
-        if not new:
-            return
-        t = self.table
-        for e in new:
-            self.last_id = e["id"]
-            level = e["level"]
-            t.insertRow(0)
-            set_cell(t, 0, 0, time.strftime("%H:%M:%S", time.localtime(e["t"])), color=theme.MUTED)
-            set_cell(t, 0, 1, level, color=theme.INK_2, mark=EVENT_MARK.get(level, ("·", theme.MUTED)))
-            set_cell(t, 0, 2, e["source"], font=self.mono, color=theme.INK_2)
-            set_cell(t, 0, 3, e["text"], color=theme.CRITICAL_INK if level == "error" else theme.INK)
-            t.item(0, 3).setToolTip(e["text"])
-        if t.rowCount() > self.KEEP:
-            t.setRowCount(self.KEEP)
         self.fit()

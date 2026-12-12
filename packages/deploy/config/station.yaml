@@ -51,8 +51,8 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   world_base_calib: config/world_base_calib.json  # scene_handeye.py (AprilTag on the flange): T_base_world
   # pin each name to its unit (MxId, logged by oak_node at startup); null = n-th name takes the n-th OAK in
   # MxId order, the in-scene recorder's rule (these two pins follow it: 1844... = oak, 1944... = oak_1)
-  mxid: {oak: "18443010011AAA0F00", oak_1: "19443010914B9A2E00"}
-  use: [oak]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
+  mxid: {oak: "1844301041F9AC0F00", oak_1: "19443010914B9A2E00"}
+  use: [oak, oak_1  ]                        # cameras oak_node opens and the dashboard shows (omit = all of contract.CAMERAS)
   label: {oak: Back, oak_1: Side}   # names the dashboard shows
   # fixed focus per camera: {name: {position: 0..255, focal_scale: S}}; missing = the factory position (oak 122,
   # oak_1 130) and its factory K. Both numbers come from tools/focus_probe.py (debug branch) (focal_scale = the focal length at
@@ -60,7 +60,8 @@ cameras:                            # the OAK-D Pros (contract.CAMERAS), all ope
   # oak_1 2026-12-08: 116 = sharp at mid range; focal_scale measured twice (0.98502 at 231 px radius, 0.98442 at 97 px)
   # oak_1 2026-12-09: 122; focal_scale NOT measured yet: 0.99144 = linear between 116 (0.98502) and the factory 130 (1.0);
   # replace it with focus_probe's `m` measurement (and recalibrate). Calibrated with it: raw_data/calib/cams_dec09
-  lens: {oak_1: {position: 122, focal_scale: 0.99144}}
+  # 2026-12-10: factory focus for both (as calibrated on foundationpose that day; oak_1 was at 122, focal_scale 0.99144)
+  lens: {}
   width: 960                        # colour: the full sensor (binned 1352x1012, ~63 x 50 deg) resized to this; 4:3,
   height: 720                       # width a multiple of 16. Depth (640x400 stereo) is aligned to it on the camera
   fps: 30
@@ -72,14 +73,14 @@ vision:                             # object tracker (GPU)
   backend: foundationpose           # foundationpose: deploy/nodes/fp_tracker_node.py (pixi `pose` env: real-fp)
                                     # cotracker: deploy/nodes/tracker_node.py (pixi `station` env: real-vision)
   device: cuda
-  cameras: [oak]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
+  cameras: [oak, oak_1]           # single-view mode (closer to the egocentric training data); oak_1 = the main camera
   prompts: ["rubiks cube", "cardboard box"]   # Grounding DINO prompts, in the dataset's object order
   n_points: [200, 300]              # slots per object, as in the dataset (2026-12-08: 200 cube + 300 tray = 500)
   segment:
     dino_model: IDEA-Research/grounding-dino-base
     sam_backend: transformers       # transformers (downloads facebook/sam2.1-hiera-large once) | ultralytics (uv env)
     sam_model: facebook/sam2.1-hiera-large
-    box_thr: 0.1
+    box_thr: 0.5
     box_max_area: 0.5               # skip boxes over half the image (a hand over the box can make DINO box the table)
   fp:                               # FoundationPose (deploy/vision/fp_tracker.py)
     objects: [cube, tray]           # mesh per prompt: config/meshes/<name>.obj + <name>_points.npy (the slots)
@@ -116,7 +117,7 @@ policy:
   # Closed-loop pre-grasp success (kinematic, 50 scenes): fp_overhead_tips ep1900 76 %, fp_final_tips ep200 64 %
   # strict / 92 % calibrated; their aina_best.pt (= tips_aina_best / wrist_aina_best) 46 % / 62 %. checkpoints/ is
   # gitignored. The Dec 9 8-keypoint models need keypoints: 8, object_slots: random, chunk.mode: ensemble.
-  checkpoint: checkpoints/fp_overhead_tips_aina_ep200.pt
+  checkpoint: checkpoints/lab_hold_all8_objid.pt
   #checkpoint: checkpoints/fp_final_tips_aina_ep200.pt
   uses_arm: true
   stale_s: 0.2                      # policy stops if the hand state is older than this
@@ -125,11 +126,11 @@ policy:
     # deploy.policies.models.aina:AinaPolicy (aina_fit.py: aina_*.pt, normalisation stored in the checkpoint).
     # Held-out error (5 episodes, 3 s chunk): policy_best.pt 11.8 cm, aina_best.pt 12.4 cm, stay still 17.5 cm
     module: deploy.policies.models.aina:AinaPolicy
-    keypoints: 5                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order); or a
+    keypoints: 8                    # 5 = fingertips, 8 = + wrist + index/pinky knuckles (dataset state order); or a
                                     # name as in imitate-il IL_HANDS: tips | all8 | palm (wrist + knuckles; needs grasp)
     grasp: false                    # true = the model has a grasp head (imitate-il IL_GRASP=1): the fingers follow
                                     # its flag (policy.grasp); the checkpoint's own record must agree
-    object_ids: null                # [200, 300] for a model trained with object-ID codes (imitate-il IL_OBJ_ID=1)
+    object_ids: [200, 300]                # [200, 300] for a model trained with object-ID codes (imitate-il IL_OBJ_ID=1)
     t_in: 10                        # history ticks
     t_out: 30                       # predicted ticks (3 s at policy.hz)
     n_obj_points: 500               # object points the model sees
@@ -159,13 +160,19 @@ policy:
     thumb_curl: true                # human: curl the thumb when it opposes (ThumbCurl; or a dict of its fields)
     weights: {thumb_prior: 1.0e-3}  # human: retarget.Weights overrides (the branch's deploy recipe "prior+curl")
   chunk:                            # deploy/policies/chunking.py
-    mode: player                    # player (ChunkPlayer: the fingertip policies' closed-loop tests, 5/5/3) | ensemble
+    mode: ensemble                  # player (ChunkPlayer: the fingertip policies' closed-loop tests, 5/5/3) | ensemble
     execute: 5                      # player: a new plan every 5 ticks
     anchor: 5                       # player: plan shifted onto the current fingertips, fading out over 5 steps
     cross: 3                        # player: a new plan blended in over 3 ticks
-    window_s: 1.0                   # ensemble: chunks younger than this are blended
-    k: 0.5                          # ensemble: weight exp(-k * age / dt)
-    lookahead_s: 0.8                # ensemble: target time ahead of now
+    window_s: 0.5                   # ensemble: chunks younger than this are blended (plan time: x time_scale real s)
+    k: 0.5                         # ensemble: weight exp(-k * age in plan steps)
+    lookahead_s: 0.8                # ensemble: target time ahead of now (real s; below one plan step, dt * time_scale,
+                                    # the target lies between the measured keypoints and the first step)
+    replan_every: 1               # ensemble: a new chunk every N plan steps (N x time_scale ticks); in between, the chunks
+                                    # already predicted (the history still records every tick)
+    ramp_s: 0.0                     # ensemble: a new chunk fades in over this (plan time; 0 = at once)
+    time_scale: 1.0                 # ensemble: plans played this many times slower (each step lasts dt * time_scale),
+                                    # interpolated from the measured keypoints; 1 = training speed
   safety:
     tip_floor_z: -0.005             # fingertip targets at least this high (base frame z, m): the table is at about
                                     # -0.015 in the training data's calibration, so 1 cm above it
@@ -173,7 +180,7 @@ policy:
     close_above: 0.6                # start closing when the flag's probability at this tick reaches this ...
     open_below: 0.4                 # ... and opening when it falls to this (hysteresis)
     lead_steps: 0                   # read the flag this many plan steps ahead (finger latency)
-    close_s: 1.0                    # open -> closed over this time (the sim's scripted grasp)
+    close_s: 3.0                    # open -> closed over this time (the sim's scripted grasp)
     open_s: 1.0
     open:                           # joint degrees, missing joints = hand.NEUTRAL_DEG (the sim's OPEN, 823f0e0)
       {thumb_cmc: 0, thumb_abd: 30, thumb_mcp: 0, thumb_dip: 0, index_abd: 0, index_mcp: 0, index_pip: 0,
@@ -212,3 +219,10 @@ station:
     /oak_1/color/image_raw: 30
     /oak_1/depth/image_raw: 30
     /policy/metrics: 10
+
+bag:                                # ros2 bag record of every station launch (launch/robot.launch.py; bag:=true|false overrides)
+  enabled: false                    # true: record from start to Ctrl-C. NEVER play a bag back on domain 7 (robot commands)
+  dir: ~/bags                       # one bag per launch: <dir>/run_<YYYY-MM-DD_HHMMSS>
+  storage: mcap
+  exclude_regex: "/oak.*/image_raw" # skip the raw colour/depth images (GBs per minute; a few MB/min without them);
+                                    # "" = record every topic, images included

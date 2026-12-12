@@ -3,6 +3,8 @@
 Commands (std_msgs/String on POLICY_COMMAND): start, preview, stop, reset, home. While running, every action goes to
 HAND_COMMAND / ARM_POSE_CMD (start moves the robot). preview runs the policy the same way on the measured state
 but sends nothing to the robot (no arm controller needed): its targets show on the dashboard in green.
+"set {json}" changes the policy's live parameters (PointTrackPolicy: window_s, k, lookahead_s, replan_every)
+in any status; the values in use are in /policy/state "params" (not saved to station.yaml).
 While running or previewing, every tick is published on POLICY_DEBUG (JSON: the policy's prediction and target,
 the flange command after the workspace clip, its step from the measured flange; publish_debug).
 Every action goes out as the policy produced it, except: hand targets clamped to the ROMs and arm targets
@@ -138,14 +140,32 @@ class PolicyNode(Node):
 
     # --- commands -------------------------------------------------------------------------
     def on_command(self, msg):
-        cmd = msg.data.strip().lower()
-        ok, why = self.run_command(cmd)
+        raw = msg.data.strip()
+        cmd = raw.lower()
+        if cmd.startswith("set "):     # live tuning: "set {json}" -> policy.set_params (any status)
+            ok, why = self.set_params(raw[4:])
+            cmd = "set " + raw[4:]
+        else:
+            ok, why = self.run_command(cmd)
         self.message = f"{cmd}: {'ok' if ok else why}"
         if ok:  # rclpy forbids one call site logging at two severities
             self.get_logger().info(f"{self.message}, status {self.status}")
         else:
             self.get_logger().warning(self.message)
         self.publish_state()
+
+    def set_params(self, text):
+        setter = getattr(self.policy, "set_params", None)
+        if setter is None:
+            return False, "this policy has no live parameters"
+        try:
+            d = json.loads(text)
+            if not isinstance(d, dict):
+                raise ValueError("expected a JSON object")
+            setter(d)
+        except Exception as e:  # noqa: BLE001
+            return False, str(e)
+        return True, ""
 
     def run_command(self, cmd):
         if cmd in ("stop", "reset"):
@@ -267,6 +287,9 @@ class PolicyNode(Node):
         state = {"status": self.status, "message": self.message, "steps": self.steps,
                  "plugin": self.conf["policy"]["plugin"], "uses_arm": self.uses_arm,
                  "home_configured": self.home is not None}
+        params = getattr(self.policy, "params", None)
+        if params is not None:
+            state["params"] = params()
         self.state_pub.publish(String(data=json.dumps(state)))
 
 

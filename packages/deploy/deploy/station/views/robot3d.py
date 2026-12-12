@@ -17,11 +17,17 @@ from PySide6.QtCore import QPointF, QRectF
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QMatrix4x4, QVector3D
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QVBoxLayout, QWidget
 
+import json
+
+from deploy import config as cfg
 from deploy.station import derived, overlays, robot_model, theme
 from deploy.station.views.base import StationCard
 from kinematics import contract, hand
 
 TRAIL_S = 3.0             # end-effector trails
+FLOOR = (0.80, 0.79, 0.75, 1.0)   # the table, solid: object points under it are hidden (and redrawn in BELOW)
+BELOW = (0.86, 0.15, 0.15, 1.0)   # object points more than BELOW_TOL_M under the table, drawn through it
+BELOW_TOL_M = 0.005
 PREVIEW_MAX_AGE_S = 1.0   # policy targets older than this are not drawn
 CHART_S = 10.0            # error charts: the last 10 s
 CHART_PERIOD_S = 0.1      # redraw them at most at 10 Hz
@@ -36,7 +42,7 @@ BG = QColor(theme.SURFACE_2)
 MEASURED = rgba(theme.S1)
 COMMANDED = rgba(theme.S2)
 POLICY = rgba(theme.S3)
-GRID = (203, 202, 194, 255)   # GLGridItem takes 0-255 (mkColor)
+GRID = (165, 163, 154, 255)   # GLGridItem takes 0-255 (mkColor); darker than FLOOR
 WORKSPACE = (0.45, 0.45, 0.43, 1.0)
 OBJECT_COLORS = [tuple(x / 255 for x in c) for c in overlays.OBJECT_COLORS]   # by obj_id, same as the camera overlays
 
@@ -173,6 +179,20 @@ class View(gl.GLViewWidget):
     def mouseDoubleClickEvent(self, _e):  # noqa: N802
         self.setCameraPosition(**self.home)
 
+    def projectionMatrix(self, region, viewport):  # noqa: N802
+        """pyqtgraph's, with near/far at 5 % / 20x the distance instead of 0.1 % / 1000x: enough depth precision
+        that the solid table hides what is under it, and the grid 1 mm above it stays visible."""
+        x0, y0, w, h = viewport
+        dist = self.opts["distance"]
+        near, far = dist * 0.05, dist * 20.0
+        r = near * math.tan(0.5 * math.radians(self.opts["fov"]))
+        t = r * h / w
+        m = QMatrix4x4()
+        m.frustum(r * ((region[0] - x0) * (2.0 / w) - 1), r * ((region[0] + region[2] - x0) * (2.0 / w) - 1),
+                  t * ((region[1] - y0) * (2.0 / h) - 1), t * ((region[1] + region[3] - y0) * (2.0 / h) - 1),
+                  near, far)
+        return m
+
     def paint(self, *, region, viewport, useItemNames=False):  # noqa: N803
         if self.labels and not useItemNames:
             self.setProjection(region, viewport)
@@ -233,6 +253,31 @@ def update_chart(chart, store, name, now):
 OVERLAY = {**GLOptions["translucent"], GL.GL_DEPTH_TEST: False}
 
 
+def table_plane(ctx):
+    """(unit normal, point) of the table in the base frame: world z = 0 of cameras.world_base_calib (the calibration's
+    table frame: the board's thickness, board.z_mm, is already taken out); the base's z = 0 plane if it can't be
+    loaded."""
+    try:
+        path = cfg.resolve(ctx.conf["cameras"]["world_base_calib"])
+        T = np.asarray(json.loads(open(path).read())["T_base_world"], float)
+        n = T[:3, 2] / np.linalg.norm(T[:3, 2])
+        return (n if n[2] > 0 else -n), T[:3, 3]
+    except Exception as e:  # noqa: BLE001
+        ctx.events.add("warn", "station", f"table plane from the calibration not loaded, floor at z = 0: {e}")
+        return np.array([0.0, 0.0, 1.0]), np.zeros(3)
+
+
+def plane_frame(n, p, xy):
+    """4x4 base<-plane: z along n, x/y as close to the base's as the tilt allows, origin on the plane under xy."""
+    x = np.array([1.0, 0.0, 0.0]) - n[0] * n
+    x /= np.linalg.norm(x)
+    T = np.eye(4)
+    T[:3, :3] = np.column_stack([x, np.cross(n, x), n])
+    z = p[2] - (n[0] * (xy[0] - p[0]) + n[1] * (xy[1] - p[1])) / n[2]
+    T[:3, 3] = (xy[0], xy[1], z)
+    return T
+
+
 def line(overlay=False, **kw):
     return gl.GLLinePlotItem(glOptions=_opts(overlay), antialias=True, **kw)
 
@@ -260,10 +305,20 @@ class Robot3DDock(StationCard):
         self.view = make_view(QVector3D(cx, 0.0, 0.15), 1.9, 34, 205)
         v = self.view
 
+        # the table: the calibration's world z = 0 plane (the ChArUco board on the table), solid, grid on top
+        self.table_n, self.table_p = table_plane(ctx)
+        T = plane_frame(self.table_n, self.table_p, (0.4, 0.0))
+        floor = gl.GLMeshItem(vertexes=np.array([[-0.7, -0.6, 0], [0.7, -0.6, 0], [0.7, 0.6, 0], [-0.7, 0.6, 0]]),
+                              faces=np.array([[0, 1, 2], [0, 2, 3]]), color=FLOOR, smooth=False, shader=None,
+                              glOptions="opaque")
+        floor.setTransform(qmatrix(T))
+        v.addItem(floor)
         grid = gl.GLGridItem(color=GRID, glOptions="translucent")
         grid.setSize(1.4, 1.2)
         grid.setSpacing(0.1, 0.1)
-        grid.translate(0.4, 0.0, 0.0)
+        T_grid = T.copy()
+        T_grid[:3, 3] += 0.001 * self.table_n       # just above the floor (no z-fighting)
+        grid.setTransform(qmatrix(T_grid))
         v.addItem(grid)
         for axis, c in zip(np.eye(3), [(0.85, 0.2, 0.2, 1), (0.2, 0.65, 0.2, 1), (0.2, 0.35, 0.85, 1)]):
             v.addItem(line(pos=np.array([np.zeros(3), 0.12 * axis]), color=c, width=2.5, mode="lines"))
@@ -307,8 +362,10 @@ class Robot3DDock(StationCard):
             v.addItem(it)
 
         self.obj_points = dots(size=4)
+        self.obj_below = dots(True, size=5)          # under the table: drawn through it, red
         self.obj_centroids = dots(True, size=14)
         v.addItem(self.obj_points)
+        v.addItem(self.obj_below)
         v.addItem(self.obj_centroids)
 
         # labels, in layout priority order (earlier ones keep their place, later ones move down past them);
@@ -322,7 +379,7 @@ class Robot3DDock(StationCard):
         self.r_err, self.r_lag, self.r_age = (theme.readout(t) for t in ("Cmd − measured", "Lag", "Last command"))
         self.chart = error_chart("Cmd − measured")
         self.hint = theme.hint("Drag to rotate, double-click to reset.")
-        self.setWidget(card_body(framed(v, 298), (self.r_err, self.r_lag, self.r_age), self.chart, self.hint))
+        self.setWidget(card_body(framed(v, 440), (self.r_err, self.r_lag, self.r_age), self.chart, self.hint))
         self._key = None
         self._chart_t = -math.inf
 
@@ -426,6 +483,7 @@ class Robot3DDock(StationCard):
     def _draw_objects(self, objs, now):
         if objs is None:
             self.obj_points.setVisible(False)
+            self.obj_below.setVisible(False)
             self.obj_centroids.setVisible(False)
             for lab in self.obj_labels:
                 lab.setVisible(False)
@@ -438,6 +496,11 @@ class Robot3DDock(StationCard):
         self.obj_points.setVisible(bool(ok.any()))
         if ok.any():
             self.obj_points.setData(pos=xyz[ok], color=palette[ids[ok]], size=4)
+        below = ok.copy()
+        below[ok] = (xyz[ok] - self.table_p) @ self.table_n < -BELOW_TOL_M
+        self.obj_below.setVisible(bool(below.any()))
+        if below.any():
+            self.obj_below.setData(pos=xyz[below], color=BELOW, size=5)
         cents, cols, names = [], [], []
         for k in np.unique(ids):
             sel = ok & (ids == k)
@@ -445,7 +508,8 @@ class Robot3DDock(StationCard):
             if sel.any():
                 cents.append(xyz[sel].mean(0))
                 cols.append((*OBJECT_COLORS[k % len(OBJECT_COLORS)], 1.0))
-                names.append(f"{name} ({sel.sum()}/{(ids == k).sum()})")
+                nb = int((below & (ids == k)).sum())
+                names.append(f"{name} ({sel.sum()}/{(ids == k).sum()})" + (f", {nb} below table" if nb else ""))
         self.obj_centroids.setVisible(bool(cents))
         if cents:
             self.obj_centroids.setData(pos=np.array(cents), color=np.array(cols), size=14)

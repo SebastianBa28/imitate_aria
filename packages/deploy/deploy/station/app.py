@@ -39,16 +39,16 @@ from deploy.station.views.base import StationCard
 from kinematics import contract
 
 # panels: "module:Class" -> (row, col, rowspan, colspan) on the page grid, the old web dashboard's areas:
-#   "policy camera arm" / "health camera hand" / "plots plots plots" / "events events events".
+#   "policy camera camera" / "health arm hand" / "health live live" (the Metrics card was removed 2026-12-12). (The Events card was removed 2026-12-12:
+#   ctx.events still collects policy/tracker/arm messages and panel failures, it just isn't shown.)
 # A module that doesn't exist yet or fails to import shows a placeholder card.
 CARDS = {
     "deploy.station.views.controls:ControlDock": (0, 0, 1, 1),
-    "deploy.station.views.cameras:CamerasDock": (0, 1, 2, 1),
-    "deploy.station.views.robot3d:Robot3DDock": (0, 2, 1, 1),
-    "deploy.station.views.controls:HealthDock": (1, 0, 1, 1),
+    "deploy.station.views.cameras:CamerasDock": (0, 1, 1, 2),     # both feeds side by side
+    "deploy.station.views.controls:HealthDock": (1, 0, 2, 1),     # beside arm | hand and the live values
+    "deploy.station.views.robot3d:Robot3DDock": (1, 1, 1, 1),     # arm | hand under the cameras, own height
     "deploy.station.views.hand:HandDock": (1, 2, 1, 1),
-    "deploy.station.views.metrics:MetricsDock": (2, 0, 1, 3),
-    "deploy.station.views.controls:EventsDock": (3, 0, 1, 3),
+    "deploy.station.views.live:LiveValuesDock": (2, 1, 1, 2),     # under arm | hand: takes the health card's extra
 }
 
 
@@ -153,15 +153,19 @@ class MainWindow(QMainWindow):
         grid.setContentsMargins(16, 12, 16, 24)          # style.css .grid: padding 12px 16px 24px, gap 12px
         grid.setSpacing(12)
         grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(2, 1)
         grid.setRowStretch(max(p[0] + p[2] for p in CARDS.values()), 1)   # spare height below the last card
+        grid.setRowStretch(2, 1)       # the health card's extra height goes to the live values row, not arm | hand
         self.docks, self._side = [], []
         for spec, pos in CARDS.items():
             d = make_dock(spec, ctx)
-            if pos[3] == 1 and pos[1] in (0, 2):
+            if pos[3] == 1 and pos[1] in self.SIDE_W:
                 self._side.append((d, pos[1]))
-            if pos[2] > 1:      # the camera: as tall as the side cards it spans, its own hint doesn't grow the rows
-                d.setSizePolicy(d.sizePolicy().horizontalPolicy(), QSizePolicy.Ignored)
-            grid.addWidget(d, *pos)
+            if pos[0] == 1 and pos[1] in (1, 2):   # arm | hand: their own height, not the health card's
+                d.setSizePolicy(d.sizePolicy().horizontalPolicy(), QSizePolicy.Maximum)
+                grid.addWidget(d, *pos, alignment=Qt.AlignTop)
+            else:
+                grid.addWidget(d, *pos)
             self.docks.append(d)
         page.installEventFilter(self)
         self.page_grid = grid
@@ -185,10 +189,10 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self.tick)
         self.timer.start(int(1000 / float(ctx.conf["station"].get("gui_hz", 30))))
 
-    # columns like the CSS grid "minmax(260px, 320px) minmax(0, 1fr) minmax(320px, 420px)": the side columns
-    # take their maximum while the camera column keeps >= CAMERA_MIN, then shrink towards their minimum
-    SIDE_W = {0: (260, 320), 2: (320, 420)}
-    CAMERA_MIN = 300
+    # the side column (controls, health) takes its maximum while the main columns (cameras over arm | hand) keep
+    # >= CAMERA_MIN, then shrinks towards its minimum
+    SIDE_W = {0: (260, 320)}
+    CAMERA_MIN = 600
 
     def eventFilter(self, obj, e):  # noqa: N802
         if e.type() == QEvent.Resize and obj is self.page_grid.parentWidget():
@@ -247,7 +251,7 @@ class MainWindow(QMainWindow):
             self.banner.setText(text)
             self.banner.setStyleSheet(style)
         try:
-            derived.update(self.ctx, now)   # tracking-error series for the metrics, even with the 3D panels hidden
+            derived.update(self.ctx, now)   # tracking-error series for the Arm/Hand charts, even while they're hidden
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         for d in self.docks:
